@@ -2,18 +2,34 @@ package com.moremta.app.input
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.media.AudioManager
 import android.os.Build
+import android.os.Bundle
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import com.moremta.app.protocol.CoordinateMapper
+import com.moremta.app.protocol.InputGesturePayload
+import com.moremta.app.protocol.InputKeyPayload
+import com.moremta.app.protocol.InputTouchPayload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
+import kotlin.math.hypot
 
 class MoremtaAccessibilityService : AccessibilityService() {
+
+    private var activeDragStartX: Float = 0f
+    private var activeDragStartY: Float = 0f
+    private var activeDragStartMs: Long = 0L
+    private var isDragging: Boolean = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -23,7 +39,7 @@ class MoremtaAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Tidak memantau isi layar di Fase 1; layanan ini hanya untuk injeksi sentuhan.
+        // Layanan ini hanya untuk injeksi input/navigasi dan emergency screenshot bila diminta.
     }
 
     override fun onInterrupt() {
@@ -38,40 +54,309 @@ class MoremtaAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun performTap(
-        normX: Float,
-        normY: Float,
-        durationMs: Long = 50L,
-        onCompleted: ((Boolean, Float, Float) -> Unit)? = null,
+    fun performGesture(
+        payload: InputGesturePayload,
+        onCompleted: ((Boolean, String) -> Unit)? = null,
     ): Boolean {
-        val (screenWidth, screenHeight) = getRealDisplaySize()
-        if (screenWidth <= 0 || screenHeight <= 0) {
-            onCompleted?.invoke(false, 0f, 0f)
+        val (w, h) = getRealDisplaySize()
+        if (w <= 0 || h <= 0) {
+            onCompleted?.invoke(false, "Ukuran layar tidak valid")
             return false
         }
-        val point = CoordinateMapper.toPixel(normX, normY, screenWidth, screenHeight)
-        val safeDuration = durationMs.coerceIn(20L, 500L)
-        val path = Path().apply {
-            moveTo(point.x, point.y)
+
+        return when (payload.gesture) {
+            "tap" -> dispatchSingleStroke(
+                x1 = payload.x1,
+                y1 = payload.y1,
+                x2 = payload.x1,
+                y2 = payload.y1,
+                w = w,
+                h = h,
+                durationMs = payload.durationMs.coerceIn(20L, 200L),
+                label = "Tap",
+                onCompleted = onCompleted,
+            )
+
+            "long_press" -> dispatchSingleStroke(
+                x1 = payload.x1,
+                y1 = payload.y1,
+                x2 = payload.x1,
+                y2 = payload.y1,
+                w = w,
+                h = h,
+                durationMs = payload.durationMs.coerceIn(450L, 2500L),
+                label = "Long Press",
+                onCompleted = onCompleted,
+            )
+
+            "swipe", "scroll" -> dispatchSingleStroke(
+                x1 = payload.x1,
+                y1 = payload.y1,
+                x2 = payload.x2 ?: payload.x1,
+                y2 = payload.y2 ?: payload.y1,
+                w = w,
+                h = h,
+                durationMs = payload.durationMs.coerceIn(60L, 1200L),
+                label = if (payload.gesture == "scroll") "Scroll" else "Swipe",
+                onCompleted = onCompleted,
+            )
+
+            "pinch" -> dispatchPinch(payload, w, h, onCompleted)
+            else -> false
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+    }
+
+    fun performTouch(
+        payload: InputTouchPayload,
+        onCompleted: ((Boolean, String) -> Unit)? = null,
+    ): Boolean {
+        val first = payload.pointers.firstOrNull() ?: return false
+        return when (payload.action) {
+            "down" -> {
+                activeDragStartX = first.x
+                activeDragStartY = first.y
+                activeDragStartMs = System.currentTimeMillis()
+                isDragging = true
+                true
+            }
+
+            "move" -> true
+
+            "up" -> {
+                if (!isDragging) return true
+                isDragging = false
+                val elapsed = (System.currentTimeMillis() - activeDragStartMs).coerceIn(30L, 1500L)
+                val dist = hypot((first.x - activeDragStartX).toDouble(), (first.y - activeDragStartY).toDouble())
+                val gestureName = when {
+                    dist > 0.02 -> "swipe"
+                    elapsed >= 450L -> "long_press"
+                    else -> "tap"
+                }
+                performGesture(
+                    InputGesturePayload(
+                        gesture = gestureName,
+                        x1 = activeDragStartX,
+                        y1 = activeDragStartY,
+                        x2 = first.x,
+                        y2 = first.y,
+                        durationMs = if (gestureName == "tap") 50L else elapsed,
+                    ),
+                    onCompleted,
+                )
+            }
+
+            "cancel" -> {
+                isDragging = false
+                true
+            }
+
+            else -> false
+        }
+    }
+
+    fun performKey(payload: InputKeyPayload): Boolean {
+        return when (payload.kind) {
+            "system" -> when (payload.action) {
+                "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                "lock_screen" -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                "volume_up" -> adjustVolume(AudioManager.ADJUST_RAISE)
+                "volume_down" -> adjustVolume(AudioManager.ADJUST_LOWER)
+                "volume_mute" -> adjustVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+                "rotate" -> true // Diinformasikan ke Host untuk rotasi/orientasi
+                else -> false
+            }
+
+            "text" -> {
+                val text = payload.text ?: return false
+                injectTextToFocusedNode(text)
+            }
+
+            "key" -> when (payload.action) {
+                "backspace" -> deleteLastCharInFocusedNode()
+                "enter" -> {
+                    val node = findFocusedEditableNode()
+                    if (node != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                    } else {
+                        injectTextToFocusedNode("\n")
+                    }
+                }
+                "escape" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                "tab" -> injectTextToFocusedNode("\t")
+                else -> true
+            }
+
+            else -> false
+        }
+    }
+
+    /**
+     * Mode darurat Fase 6: takeScreenshot() API 30+ (~1 FPS rate limit OS) saat MediaProjection berhenti.
+     */
+    fun captureEmergencyScreenshotJpeg(onResult: (ByteArray?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null)
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hwBuffer = screenshot.hardwareBuffer
+                        val colorSpace = screenshot.colorSpace
+                        try {
+                            val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                            val swBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                            if (swBitmap != null) {
+                                val out = ByteArrayOutputStream()
+                                swBitmap.compress(Bitmap.CompressFormat.JPEG, 60, out)
+                                swBitmap.recycle()
+                                hwBitmap.recycle()
+                                onResult(out.toByteArray())
+                            } else {
+                                onResult(null)
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Gagal konversi emergency screenshot: ${e.message}")
+                            onResult(null)
+                        } finally {
+                            hwBuffer.close()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        Log.w(TAG, "takeScreenshot ditolak OS (errorCode=$errorCode)")
+                        onResult(null)
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "takeScreenshot exception: ${e.message}")
+            onResult(null)
+        }
+    }
+
+    private fun dispatchSingleStroke(
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float,
+        w: Int,
+        h: Int,
+        durationMs: Long,
+        label: String,
+        onCompleted: ((Boolean, String) -> Unit)?,
+    ): Boolean {
+        val p1 = CoordinateMapper.toPixel(x1, y1, w, h)
+        val p2 = CoordinateMapper.toPixel(x2, y2, w, h)
+        val path = Path().apply {
+            moveTo(p1.x, p1.y)
+            if (p1.x != p2.x || p1.y != p2.y) {
+                lineTo(p2.x, p2.y)
+            }
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    onCompleted?.invoke(true, "$label (${p1.x.toInt()},${p1.y.toInt()})")
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onCompleted?.invoke(false, "$label dibatalkan")
+                }
+            },
+            null,
+        )
+    }
+
+    private fun dispatchPinch(
+        payload: InputGesturePayload,
+        w: Int,
+        h: Int,
+        onCompleted: ((Boolean, String) -> Unit)?,
+    ): Boolean {
+        val cx = (payload.centerX ?: 0.5f).coerceIn(0.1f, 0.9f)
+        val cy = (payload.centerY ?: 0.5f).coerceIn(0.1f, 0.9f)
+        val startHalf = ((payload.startDistance ?: 0.12f) / 2f).coerceIn(0.03f, 0.4f)
+        val endHalf = ((payload.endDistance ?: 0.30f) / 2f).coerceIn(0.03f, 0.45f)
+        val duration = payload.durationMs.coerceIn(120L, 1000L)
+
+        val f1Start = CoordinateMapper.toPixel(cx - startHalf, cy, w, h)
+        val f1End = CoordinateMapper.toPixel(cx - endHalf, cy, w, h)
+        val f2Start = CoordinateMapper.toPixel(cx + startHalf, cy, w, h)
+        val f2End = CoordinateMapper.toPixel(cx + endHalf, cy, w, h)
+
+        val path1 = Path().apply {
+            moveTo(f1Start.x, f1Start.y)
+            lineTo(f1End.x, f1End.y)
+        }
+        val path2 = Path().apply {
+            moveTo(f2Start.x, f2Start.y)
+            lineTo(f2End.x, f2End.y)
+        }
+
         val gesture = GestureDescription.Builder()
-            .addStroke(stroke)
+            .addStroke(GestureDescription.StrokeDescription(path1, 0L, duration))
+            .addStroke(GestureDescription.StrokeDescription(path2, 0L, duration))
             .build()
 
         return dispatchGesture(
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
-                    onCompleted?.invoke(true, point.x, point.y)
+                    onCompleted?.invoke(true, "Pinch zoom")
                 }
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
-                    onCompleted?.invoke(false, point.x, point.y)
+                    onCompleted?.invoke(false, "Pinch dibatalkan")
                 }
             },
             null,
         )
+    }
+
+    private fun adjustVolume(direction: Int): Boolean {
+        val audio = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        return true
+    }
+
+    private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
+        val focused = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && focused.isEditable) return focused
+        return null
+    }
+
+    private fun injectTextToFocusedNode(appendText: String): Boolean {
+        val node = findFocusedEditableNode() ?: return false
+        val current = node.text?.toString() ?: ""
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) node.hintText?.toString() else null
+        val base = if (hint != null && current == hint) "" else current
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, base + appendText)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun deleteLastCharInFocusedNode(): Boolean {
+        val node = findFocusedEditableNode() ?: return false
+        val current = node.text?.toString() ?: ""
+        if (current.isEmpty()) return true
+        val args = Bundle().apply {
+            putCharSequence(
+                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                current.dropLast(1),
+            )
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     private fun getRealDisplaySize(): Pair<Int, Int> {

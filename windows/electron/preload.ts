@@ -1,8 +1,65 @@
-import { contextBridge } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import os from 'node:os';
 
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '0.1.0-poc',
+  appVersion: '1.0.0',
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+
+  getState: () => ipcRenderer.invoke('moremta:get-state'),
+  updateSettings: (partial: Record<string, unknown>) => ipcRenderer.invoke('moremta:update-settings', partial),
+  regenerateId: () => ipcRenderer.invoke('moremta:regenerate-id'),
+  revokeHost: (hostUuid: string) => ipcRenderer.invoke('moremta:revoke-host', hostUuid),
+  clearHistory: () => ipcRenderer.invoke('moremta:clear-history'),
+  scanLan: () => ipcRenderer.invoke('moremta:scan-lan'),
+
+  connect: (req: { ip: string; port: number; connectMethod: 'id' | 'ip' | 'qr'; targetId?: string | null; expectedQrFp?: string | null }) =>
+    ipcRenderer.invoke('moremta:connect', req),
+  connectQr: (qrUri: string) => ipcRenderer.invoke('moremta:connect-qr', qrUri),
+  submitAuth: (payload: { mode: 'accept_reject' | 'password'; password: string | null; rememberDevice: boolean }) =>
+    ipcRenderer.invoke('moremta:submit-auth', payload),
+  disconnect: () => ipcRenderer.invoke('moremta:disconnect'),
+
+  sendGesture: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-gesture', payload),
+  sendTouch: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-touch', payload),
+  sendKey: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-key', payload),
+  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number }) =>
+    ipcRenderer.send('moremta:video-control', payload),
+
+  sendClipboard: () => ipcRenderer.invoke('moremta:clipboard-send'),
+  pickAndSendFile: () => ipcRenderer.invoke('moremta:pick-and-send-file'),
+  sendFilePath: (filePath: string) => ipcRenderer.invoke('moremta:send-file-path', filePath),
+  respondFileOffer: (transferId: string, accept: boolean) =>
+    ipcRenderer.invoke('moremta:respond-file-offer', { transferId, accept }),
+  cancelTransfer: (transferId: string) => ipcRenderer.invoke('moremta:cancel-transfer', transferId),
+  openDownloadDir: () => ipcRenderer.invoke('moremta:open-download-dir'),
+
+  saveScreenshot: (dataUrl: string) => ipcRenderer.invoke('moremta:save-screenshot', dataUrl),
+  saveRecording: (bytes: Uint8Array) => ipcRenderer.invoke('moremta:save-recording', bytes),
+  diagnoseNetwork: (targetIp?: string, targetPort?: number) =>
+    ipcRenderer.invoke('moremta:diagnose-network', targetIp, targetPort),
+  configureFirewall: () => ipcRenderer.invoke('moremta:configure-firewall'),
+  exportLogs: () => ipcRenderer.invoke('moremta:export-logs'),
+
+  onSessionUpdate: (cb: (snap: unknown) => void) => {
+    const handler = (_e: unknown, snap: unknown) => cb(snap);
+    ipcRenderer.on('moremta:session-update', handler);
+    return () => ipcRenderer.removeListener('moremta:session-update', handler);
+  },
+  onDiscoveryUpdate: (cb: (devices: unknown[]) => void) => {
+    const handler = (_e: unknown, devices: unknown[]) => cb(devices);
+    ipcRenderer.on('moremta:discovery-update', handler);
+    return () => ipcRenderer.removeListener('moremta:discovery-update', handler);
+  },
+  onVideoPacket: (cb: (bytes: Uint8Array) => void) => {
+    const handler = (_e: unknown, bytes: Uint8Array) => cb(bytes);
+    ipcRenderer.on('moremta:video-packet', handler);
+    return () => ipcRenderer.removeListener('moremta:video-packet', handler);
+  },
+  onClipboardReceived: (cb: (text: string) => void) => {
+    const handler = (_e: unknown, text: string) => cb(text);
+    ipcRenderer.on('moremta:clipboard-received', handler);
+    return () => ipcRenderer.removeListener('moremta:clipboard-received', handler);
+  },
 });

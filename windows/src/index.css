@@ -1,21 +1,97 @@
 @import "tailwindcss";
 
-:root {
-  --m-primary: #2563EB;
-  --m-primary-hover: #1D4ED8;
-  --m-tint: #EFF6FF;
-  --m-canvas: #F4F7FB;
-  --m-surface: #FFFFFF;
-  --m-border: #E2E8F0;
-  --m-text: #0F172A;
-  --m-text-muted: #64748B;
-  --m-online: #22C55E;
-  --m-danger: #EF4444;
+@layer base {
+  :root {
+    --bg-canvas: #f3f6fa;
+    --bg-surface: #ffffff;
+    --bg-subtle: #e9eff6;
+    --border-subtle: #d4dfec;
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --accent: #0f6cbd;
+    --accent-hover: #0b5699;
+    --accent-soft: #e0f0ff;
+    --success: #0d7c66;
+    --danger: #c81e1e;
+  }
+
+  .dark {
+    --bg-canvas: #0d131a;
+    --bg-surface: #151e28;
+    --bg-subtle: #1d2938;
+    --border-subtle: #2b3a4d;
+    --text-primary: #f1f5f9;
+    --text-secondary: #94a3b8;
+    --accent: #4da3ff;
+    --accent-hover: #358de8;
+    --accent-soft: #142d47;
+    --success: #34d399;
+    --danger: #f87171;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled),
+  a[href],
+  select,
+  input[type="checkbox"],
+  label[for] {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
-body {
-  margin: 0;
-  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-  background-color: var(--m-canvas);
-  color: var(--m-text);
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
+}
+
+.btn-primary {
+  background-color: var(--accent);
+  color: #ffffff;
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.btn-secondary {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.btn-secondary:active:not(:disabled) {
+  transform: scale(0.98);
 }

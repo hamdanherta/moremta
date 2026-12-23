@@ -19,30 +19,58 @@ import java.util.concurrent.atomic.AtomicInteger
 data class EncodedVideoConfig(
     val width: Int,
     val height: Int,
+    val rotation: Int = 0,
+    val fps: Int = 30,
+    val bitrateBps: Int = 2_500_000,
+    val preset: String = "balanced",
+)
+
+data class VideoPresetSpec(
+    val name: String,
+    val maxShortSide: Int,
     val fps: Int,
     val bitrateBps: Int,
+    val minBitrateBps: Int,
+    val maxBitrateBps: Int,
 )
+
+object VideoPresets {
+    val DEFAULT = VideoPresetSpec("default", 1080, 60, 5_000_000, 3_500_000, 8_000_000)
+    val BALANCED = VideoPresetSpec("balanced", 720, 30, 2_500_000, 1_500_000, 4_000_000)
+    val DATA_SAVER = VideoPresetSpec("data_saver", 540, 24, 1_100_000, 800_000, 1_500_000)
+
+    fun fromName(name: String): VideoPresetSpec = when (name) {
+        "default" -> DEFAULT
+        "data_saver" -> DATA_SAVER
+        else -> BALANCED
+    }
+}
 
 /**
  * Menangkap layar lewat MediaProjection + VirtualDisplay dan mengodekannya ke H.264 Annex B.
- * SPS/PPS disimpan dan selalu ditempel di depan setiap IDR keyframe agar WebCodecs/MediaCodec
- * dapat langsung melakukan decode setelah koneksi baru atau pemulihan.
+ * Mendukung preset kualitas (default/balanced/data_saver), rotasi dinamis, bitrate adaptif,
+ * dan mode pause/resume untuk standby terbatas.
  */
 class ScreenCaptureEncoder(
     private val mediaProjection: MediaProjection,
     rawScreenWidth: Int,
     rawScreenHeight: Int,
     private val densityDpi: Int,
-    private val targetFps: Int = 30,
-    private val bitrateBps: Int = 2_500_000,
+    rotation: Int = 0,
+    presetName: String = "balanced",
+    overrideFps: Int? = null,
     private val onEncodedPacket: (ByteArray) -> Unit,
     private val onEncoderError: (String) -> Unit,
 ) {
+    val presetSpec: VideoPresetSpec = VideoPresets.fromName(presetName)
     val videoConfig: EncodedVideoConfig = computeAlignedVideoConfig(
         rawWidth = rawScreenWidth,
         rawHeight = rawScreenHeight,
-        fps = targetFps,
-        bitrateBps = bitrateBps,
+        rotation = rotation,
+        fps = overrideFps ?: presetSpec.fps,
+        bitrateBps = presetSpec.bitrateBps,
+        preset = presetSpec.name,
+        maxShortSide = presetSpec.maxShortSide,
     )
 
     private var handlerThread: HandlerThread? = null
@@ -52,10 +80,14 @@ class ScreenCaptureEncoder(
     private var virtualDisplay: VirtualDisplay? = null
 
     private val isStarted = AtomicBoolean(false)
+    private val isPaused = AtomicBoolean(false)
     private val frameSeq = AtomicInteger(0)
 
     @Volatile
     private var cachedSpsPps: ByteArray? = null
+
+    @Volatile
+    private var currentBitrateBps: Int = videoConfig.bitrateBps
 
     fun start() {
         if (!isStarted.compareAndSet(false, true)) return
@@ -71,9 +103,7 @@ class ScreenCaptureEncoder(
 
             codec.setCallback(
                 object : MediaCodec.Callback() {
-                    override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
-                        // Tidak dipakai pada mode COLOR_FormatSurface
-                    }
+                    override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {}
 
                     override fun onOutputBufferAvailable(
                         codec: MediaCodec,
@@ -82,7 +112,7 @@ class ScreenCaptureEncoder(
                     ) {
                         try {
                             val outputBuffer = codec.getOutputBuffer(index)
-                            if (outputBuffer != null && info.size > 0) {
+                            if (outputBuffer != null && info.size > 0 && !isPaused.get()) {
                                 outputBuffer.position(info.offset)
                                 outputBuffer.limit(info.offset + info.size)
                                 val raw = ByteArray(info.size)
@@ -102,7 +132,6 @@ class ScreenCaptureEncoder(
                     }
 
                     override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
-                        Log.i(TAG, "MediaCodec output format berubah: $format")
                         extractCsdFromFormat(format)
                     }
                 },
@@ -126,12 +155,33 @@ class ScreenCaptureEncoder(
             codec.start()
             Log.i(
                 TAG,
-                "Encoder dimulai: ${videoConfig.width}x${videoConfig.height} @ ${videoConfig.fps}fps (${videoConfig.bitrateBps}bps)",
+                "Encoder dimulai: ${videoConfig.width}x${videoConfig.height} rot=${videoConfig.rotation} @ ${videoConfig.fps}fps (${videoConfig.preset})",
             )
         } catch (e: Exception) {
             Log.e(TAG, "Gagal memulai ScreenCaptureEncoder", e)
             stop()
             onEncoderError("Gagal memulai encoder H.264: ${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    fun setPaused(paused: Boolean) {
+        isPaused.set(paused)
+        if (!paused) {
+            requestKeyFrame()
+        }
+    }
+
+    fun updateAdaptiveBitrate(targetBps: Int) {
+        val clamped = targetBps.coerceIn(presetSpec.minBitrateBps, presetSpec.maxBitrateBps)
+        if (clamped == currentBitrateBps) return
+        val codec = mediaCodec ?: return
+        if (!isStarted.get()) return
+        runCatching {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, clamped)
+            }
+            codec.setParameters(params)
+            currentBitrateBps = clamped
         }
     }
 
@@ -184,7 +234,6 @@ class ScreenCaptureEncoder(
             codec.configure(formatBaseline, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec
         } catch (e: Exception) {
-            Log.w(TAG, "Configure dengan Baseline profile ditolak (${e.message}), mencoba format standar")
             codec.reset()
             val fallbackFormat = buildMediaFormat(includeBaselineProfile = false)
             codec.configure(fallbackFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -217,21 +266,9 @@ class ScreenCaptureEncoder(
         val csd0 = format.getByteBuffer("csd-0")
         val csd1 = format.getByteBuffer("csd-1")
         if (csd0 != null) {
-            val sps = ByteArray(csd0.remaining()).also {
-                val dup = csd0.duplicate()
-                dup.get(it)
-            }
-            val pps = if (csd1 != null) {
-                ByteArray(csd1.remaining()).also {
-                    val dup = csd1.duplicate()
-                    dup.get(it)
-                }
-            } else {
-                ByteArray(0)
-            }
-            if (sps.isNotEmpty()) {
-                cachedSpsPps = sps + pps
-            }
+            val sps = ByteArray(csd0.remaining()).also { csd0.duplicate().get(it) }
+            val pps = if (csd1 != null) ByteArray(csd1.remaining()).also { csd1.duplicate().get(it) } else ByteArray(0)
+            if (sps.isNotEmpty()) cachedSpsPps = sps + pps
         }
     }
 
@@ -270,19 +307,21 @@ class ScreenCaptureEncoder(
 
     companion object {
         private const val TAG = "MoremtaEncoder"
-        private const val MAX_SHORT_SIDE = 720
 
         fun computeAlignedVideoConfig(
             rawWidth: Int,
             rawHeight: Int,
             fps: Int,
             bitrateBps: Int,
+            rotation: Int = 0,
+            preset: String = "balanced",
+            maxShortSide: Int = 720,
         ): EncodedVideoConfig {
             val safeW = rawWidth.coerceAtLeast(320)
             val safeH = rawHeight.coerceAtLeast(320)
             val shortSide = minOf(safeW, safeH)
-            val scale = if (shortSide > MAX_SHORT_SIDE) {
-                MAX_SHORT_SIDE.toFloat() / shortSide.toFloat()
+            val scale = if (shortSide > maxShortSide) {
+                maxShortSide.toFloat() / shortSide.toFloat()
             } else {
                 1f
             }
@@ -291,8 +330,10 @@ class ScreenCaptureEncoder(
             return EncodedVideoConfig(
                 width = alignedW,
                 height = alignedH,
+                rotation = rotation,
                 fps = fps,
                 bitrateBps = bitrateBps,
+                preset = preset,
             )
         }
 
@@ -309,8 +350,7 @@ class ScreenCaptureEncoder(
                     data[i + 2] == 0.toByte() &&
                     data[i + 3] == 1.toByte()
                 if (is4Byte) {
-                    val nalType = data[i + 4].toInt() and 0x1F
-                    if (nalType == 7) return true
+                    if ((data[i + 4].toInt() and 0x1F) == 7) return true
                     i += 4
                     continue
                 }
@@ -318,8 +358,7 @@ class ScreenCaptureEncoder(
                     data[i + 1] == 0.toByte() &&
                     data[i + 2] == 1.toByte()
                 if (is3Byte && i + 3 < data.size) {
-                    val nalType = data[i + 3].toInt() and 0x1F
-                    if (nalType == 7) return true
+                    if ((data[i + 3].toInt() and 0x1F) == 7) return true
                     i += 3
                     continue
                 }

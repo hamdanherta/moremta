@@ -2,21 +2,19 @@ package com.moremta.app.protocol
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
 
 /**
- * Codec biner untuk frame video (type = 0x01) sesuai protocol/PROTOCOL.md Bagian 6.1.
- *
- * Struktur header 18 byte (Big-Endian):
- *  - offset 0  (1 byte) : type (0x01 = video)
- *  - offset 1  (1 byte) : flags (bit0 = keyframe, bit1 = codec config, bit2 = emergency jpeg)
- *  - offset 2  (4 byte) : seq (uint32)
- *  - offset 6  (8 byte) : ptsUs (uint64)
- *  - offset 14 (4 byte) : payloadLen (uint32)
- *  - offset 18 (N byte) : payload H.264 Annex B
+ * Codec biner untuk frame video (0x01), audio (0x02, reserved), dan file chunk (0x03)
+ * sesuai protocol/PROTOCOL.md Bagian 6.
  */
 object BinaryFrameCodec {
     const val TYPE_VIDEO: Byte = 0x01
+    const val TYPE_AUDIO: Byte = 0x02
+    const val TYPE_FILE_CHUNK: Byte = 0x03
+
     const val VIDEO_HEADER_SIZE = 18
+    const val FILE_CHUNK_HEADER_SIZE = 29
 
     const val FLAG_KEYFRAME: Int = 0x01
     const val FLAG_CODEC_CONFIG: Int = 0x02
@@ -30,6 +28,7 @@ object BinaryFrameCodec {
     ) {
         val isKeyframe: Boolean get() = (flags and FLAG_KEYFRAME) != 0
         val isCodecConfig: Boolean get() = (flags and FLAG_CODEC_CONFIG) != 0
+        val isEmergencyJpeg: Boolean get() = (flags and FLAG_EMERGENCY_JPEG) != 0
 
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -44,6 +43,27 @@ object BinaryFrameCodec {
             var result = flags
             result = 31 * result + seq
             result = 31 * result + ptsUs.hashCode()
+            result = 31 * result + payload.contentHashCode()
+            return result
+        }
+    }
+
+    data class FileChunkPacket(
+        val transferId: UUID,
+        val offset: Long,
+        val payload: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is FileChunkPacket) return false
+            return transferId == other.transferId &&
+                offset == other.offset &&
+                payload.contentEquals(other.payload)
+        }
+
+        override fun hashCode(): Int {
+            var result = transferId.hashCode()
+            result = 31 * result + offset.hashCode()
             result = 31 * result + payload.contentHashCode()
             return result
         }
@@ -88,6 +108,48 @@ object BinaryFrameCodec {
             flags = flags,
             seq = seq,
             ptsUs = ptsUs,
+            payload = payload,
+        )
+    }
+
+    fun encodeFileChunk(
+        transferId: UUID,
+        offset: Long,
+        payload: ByteArray,
+    ): ByteArray {
+        require(offset >= 0L) { "Offset tidak boleh negatif: $offset" }
+        val out = ByteArray(FILE_CHUNK_HEADER_SIZE + payload.size)
+        val buffer = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN)
+        buffer.put(TYPE_FILE_CHUNK)
+        buffer.putLong(transferId.mostSignificantBits)
+        buffer.putLong(transferId.leastSignificantBits)
+        buffer.putLong(offset)
+        buffer.putInt(payload.size)
+        buffer.put(payload)
+        return out
+    }
+
+    fun decodeFileChunk(bytes: ByteArray): FileChunkPacket {
+        require(bytes.size >= FILE_CHUNK_HEADER_SIZE) {
+            "Frame chunk terlalu pendek: ${bytes.size} byte (minimum $FILE_CHUNK_HEADER_SIZE)"
+        }
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        val type = buffer.get()
+        require(type == TYPE_FILE_CHUNK) {
+            "Tipe frame bukan file chunk: 0x${type.toUByte().toString(16)}"
+        }
+        val msb = buffer.getLong()
+        val lsb = buffer.getLong()
+        val offset = buffer.getLong()
+        val chunkLen = buffer.getInt()
+        require(offset >= 0L && chunkLen >= 0 && bytes.size == FILE_CHUNK_HEADER_SIZE + chunkLen) {
+            "Header chunk tidak valid: offset=$offset, len=$chunkLen, actual=${bytes.size - FILE_CHUNK_HEADER_SIZE}"
+        }
+        val payload = ByteArray(chunkLen)
+        buffer.get(payload)
+        return FileChunkPacket(
+            transferId = UUID(msb, lsb),
+            offset = offset,
             payload = payload,
         )
     }

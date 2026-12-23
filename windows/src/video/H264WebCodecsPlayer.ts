@@ -1,245 +1,254 @@
-import { extractAvcCodecFromAnnexB, VideoFramePacket } from '../protocol/protocol';
+import { DecodedVideoFrame, extractAvcCodecFromAnnexB } from '../protocol/protocol';
 
 export interface PlayerStats {
   fps: number;
   width: number;
   height: number;
   codec: string;
+  bitrateKbps: number;
   decodedFrames: number;
   droppedFrames: number;
 }
 
-interface PlayerCallbacks {
-  onStats: (stats: PlayerStats) => void;
-  onError: (message: string) => void;
-  onNeedKeyFrame: () => void;
-}
-
 /**
- * Decoder H.264 Annex B berbasis WebCodecs (VideoDecoder) berlatensi rendah.
- * Selalu memanggil frame.close() segera setelah render ke canvas agar tidak terjadi memory leak.
+ * Decoder H.264 Annex B berlatensi rendah berbasis WebCodecs VideoDecoder + fallback Emergency JPEG.
+ * Selalu memanggil videoFrame.close() segera setelah render agar tidak terjadi memory leak.
  */
 export class H264WebCodecsPlayer {
   private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D;
-  private readonly callbacks: PlayerCallbacks;
+  private readonly ctx: CanvasRenderingContext2D | null;
+  private readonly onStats: (stats: PlayerStats) => void;
+  private readonly onError: (message: string) => void;
 
   private decoder: VideoDecoder | null = null;
   private configuredCodec: string | null = null;
-  private cachedSpsPps: Uint8Array | null = null;
   private waitingForKeyframe = true;
-  private isConfiguring = false;
-  private destroyed = false;
-
-  private decodedTotal = 0;
-  private droppedTotal = 0;
-  private fpsFrames = 0;
+  private decodedFrames = 0;
+  private droppedFrames = 0;
+  private fpsWindowFrames = 0;
+  private bytesWindow = 0;
   private fpsWindowStart = performance.now();
-  private lastWidth = 0;
-  private lastHeight = 0;
-  private lastKeyframeReqAt = 0;
+  private currentFps = 0;
+  private currentBitrateKbps = 0;
+  private videoWidth = 0;
+  private videoHeight = 0;
 
-  constructor(canvas: HTMLCanvasElement, callbacks: PlayerCallbacks) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    onStats: (stats: PlayerStats) => void,
+    onError: (message: string) => void,
+  ) {
     this.canvas = canvas;
-    const context = canvas.getContext('2d', { alpha: false });
-    if (!context) {
-      throw new Error('Tidak dapat menginisialisasi Canvas 2D context.');
-    }
-    this.ctx = context;
-    this.callbacks = callbacks;
+    this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.onStats = onStats;
+    this.onError = onError;
   }
 
-  public static isSupported(): boolean {
+  static isSupported(): boolean {
     return typeof window !== 'undefined' && 'VideoDecoder' in window && 'EncodedVideoChunk' in window;
   }
 
-  public reset(): void {
-    this.waitingForKeyframe = true;
-    this.cachedSpsPps = null;
-    this.configuredCodec = null;
-    this.closeDecoder();
-  }
+  feedPacket(packet: DecodedVideoFrame): void {
+    this.bytesWindow += packet.payload.byteLength;
 
-  public destroy(): void {
-    this.destroyed = true;
-    this.closeDecoder();
-  }
-
-  public async feedPacket(packet: VideoFramePacket): Promise<void> {
-    if (this.destroyed) return;
-
-    if (packet.isCodecConfig) {
-      this.cachedSpsPps = new Uint8Array(packet.payload);
-      const detected = extractAvcCodecFromAnnexB(packet.payload) ?? 'avc1.42e01f';
-      await this.ensureConfigured(detected);
+    if (packet.isEmergencyJpeg) {
+      this.renderEmergencyJpeg(packet.payload);
       return;
     }
 
-    if (packet.isKeyframe) {
-      const detected = extractAvcCodecFromAnnexB(packet.payload);
-      const targetCodec = detected ?? this.configuredCodec ?? 'avc1.42e01f';
-      if (!this.decoder || this.decoder.state !== 'configured' || (detected && detected !== this.configuredCodec)) {
-        await this.ensureConfigured(targetCodec);
-      }
+    if (!H264WebCodecsPlayer.isSupported()) {
+      this.onError('WebCodecs VideoDecoder tidak didukung pada lingkungan ini.');
+      return;
     }
 
-    if (!this.decoder || this.decoder.state !== 'configured') {
-      this.requestKeyFrameThrottled();
+    const detectedCodec = extractAvcCodecFromAnnexB(packet.payload);
+    if (detectedCodec && (!this.decoder || this.configuredCodec !== detectedCodec)) {
+      this.configureDecoder(detectedCodec);
+    }
+
+    if (packet.isCodecConfig && !packet.isKeyframe) {
+      return;
+    }
+
+    const decoder = this.decoder;
+    if (!decoder || decoder.state !== 'configured') {
       return;
     }
 
     if (this.waitingForKeyframe) {
       if (!packet.isKeyframe) {
-        this.requestKeyFrameThrottled();
+        this.droppedFrames += 1;
         return;
       }
       this.waitingForKeyframe = false;
     }
 
-    // Jaga latensi rendah: buang P-frame jika antrean decoder menumpuk
-    if (!packet.isKeyframe && this.decoder.decodeQueueSize > 3) {
-      this.droppedTotal += 1;
-      this.waitingForKeyframe = true;
-      this.requestKeyFrameThrottled();
+    if (decoder.decodeQueueSize > 3 && !packet.isKeyframe) {
+      this.droppedFrames += 1;
       return;
-    }
-
-    let chunkData = packet.payload;
-    if (packet.isKeyframe && !extractAvcCodecFromAnnexB(chunkData) && this.cachedSpsPps) {
-      const merged = new Uint8Array(this.cachedSpsPps.length + chunkData.length);
-      merged.set(this.cachedSpsPps, 0);
-      merged.set(chunkData, this.cachedSpsPps.length);
-      chunkData = merged;
     }
 
     try {
       const chunk = new EncodedVideoChunk({
         type: packet.isKeyframe ? 'key' : 'delta',
-        timestamp: packet.ptsUs,
-        data: chunkData,
+        timestamp: Number(packet.ptsUs),
+        data: packet.payload,
       });
-      this.decoder.decode(chunk);
+      decoder.decode(chunk);
     } catch (err) {
       this.waitingForKeyframe = true;
-      this.requestKeyFrameThrottled();
-      const message = err instanceof Error ? err.message : String(err);
-      this.callbacks.onError(`Decode chunk gagal: ${message}`);
+      this.onError(`Gagal decode frame H.264: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  private async ensureConfigured(codecString: string): Promise<void> {
-    if (this.isConfiguring || this.destroyed) return;
-    if (this.decoder && this.decoder.state === 'configured' && this.configuredCodec === codecString) {
-      return;
-    }
-
-    this.isConfiguring = true;
-    try {
-      this.closeDecoder();
-
-      const baseConfig: VideoDecoderConfig = {
-        codec: codecString,
-        optimizeForLatency: true,
-        hardwareAcceleration: 'prefer-hardware',
-        // Annex B stream tanpa AVCC description box
-        avc: { format: 'annexb' },
-      } as VideoDecoderConfig;
-
-      let chosenConfig = baseConfig;
-      const hwCheck = await VideoDecoder.isConfigSupported(baseConfig).catch(() => ({
-        supported: false,
-      }));
-      if (!hwCheck.supported) {
-        const fallbackConfig = {
-          ...baseConfig,
-          hardwareAcceleration: 'no-preference',
-        } as VideoDecoderConfig;
-        const fbCheck = await VideoDecoder.isConfigSupported(fallbackConfig).catch(() => ({
-          supported: false,
-        }));
-        if (!fbCheck.supported) {
-          this.callbacks.onError(`WebCodecs tidak mendukung profil H.264 (${codecString}).`);
-          return;
-        }
-        chosenConfig = fallbackConfig;
-      }
-
-      if (this.destroyed) return;
-
-      const decoder = new VideoDecoder({
-        output: (frame) => this.handleDecodedFrame(frame),
-        error: (err) => {
-          this.waitingForKeyframe = true;
-          this.callbacks.onError(`WebCodecs VideoDecoder error: ${err.message}`);
-          this.requestKeyFrameThrottled();
-        },
-      });
-
-      decoder.configure(chosenConfig);
-      this.decoder = decoder;
-      this.configuredCodec = codecString;
-      this.waitingForKeyframe = true;
-    } finally {
-      this.isConfiguring = false;
-    }
-  }
-
-  private handleDecodedFrame(frame: VideoFrame): void {
-    try {
-      const width = frame.displayWidth || frame.codedWidth;
-      const height = frame.displayHeight || frame.codedHeight;
-      if (width > 0 && height > 0) {
-        if (this.canvas.width !== width || this.canvas.height !== height) {
-          this.canvas.width = width;
-          this.canvas.height = height;
-        }
-        this.ctx.drawImage(frame, 0, 0, width, height);
-        this.lastWidth = width;
-        this.lastHeight = height;
-      }
-
-      this.decodedTotal += 1;
-      this.fpsFrames += 1;
-
-      const now = performance.now();
-      const elapsed = now - this.fpsWindowStart;
-      if (elapsed >= 1000) {
-        const fps = Math.round((this.fpsFrames * 1000) / elapsed);
-        this.fpsFrames = 0;
-        this.fpsWindowStart = now;
-        this.callbacks.onStats({
-          fps,
-          width: this.lastWidth,
-          height: this.lastHeight,
-          codec: this.configuredCodec ?? '-',
-          decodedFrames: this.decodedTotal,
-          droppedFrames: this.droppedTotal,
-        });
-      }
-    } finally {
-      // WAJIB: lepaskan frame GPU segera untuk mencegah kebocoran memori
-      frame.close();
-    }
-  }
-
-  private requestKeyFrameThrottled(): void {
-    const now = performance.now();
-    if (now - this.lastKeyframeReqAt >= 1200) {
-      this.lastKeyframeReqAt = now;
-      this.callbacks.onNeedKeyFrame();
-    }
-  }
-
-  private closeDecoder(): void {
+  reset(): void {
+    this.waitingForKeyframe = true;
+    this.configuredCodec = null;
+    this.decodedFrames = 0;
+    this.droppedFrames = 0;
+    this.fpsWindowFrames = 0;
+    this.bytesWindow = 0;
+    this.currentFps = 0;
+    this.currentBitrateKbps = 0;
+    this.videoWidth = 0;
+    this.videoHeight = 0;
     if (this.decoder) {
       try {
-        if (this.decoder.state !== 'closed') {
-          this.decoder.close();
-        }
+        this.decoder.close();
       } catch {
-        // ignore close errors
+        // ignore
       }
       this.decoder = null;
     }
+    if (this.ctx) {
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+    this.emitStats();
+  }
+
+  destroy(): void {
+    this.reset();
+  }
+
+  private renderEmergencyJpeg(jpegBytes: Uint8Array): void {
+    const blob = new Blob([new Uint8Array(jpegBytes)], { type: 'image/jpeg' });
+    createImageBitmap(blob)
+      .then((bmp) => {
+        try {
+          if (this.canvas.width !== bmp.width || this.canvas.height !== bmp.height) {
+            this.canvas.width = bmp.width;
+            this.canvas.height = bmp.height;
+          }
+          this.videoWidth = bmp.width;
+          this.videoHeight = bmp.height;
+          this.ctx?.drawImage(bmp, 0, 0);
+          this.decodedFrames += 1;
+          this.fpsWindowFrames += 1;
+          this.updateRateWindow('jpeg-emergency');
+        } finally {
+          bmp.close();
+        }
+      })
+      .catch(() => {
+        // ignore invalid jpeg frame
+      });
+  }
+
+  private configureDecoder(codec: string): void {
+    if (this.decoder) {
+      try {
+        this.decoder.close();
+      } catch {
+        // ignore
+      }
+      this.decoder = null;
+    }
+
+    this.decoder = new VideoDecoder({
+      output: (frame: VideoFrame) => {
+        try {
+          this.renderFrame(frame);
+        } finally {
+          frame.close();
+        }
+      },
+      error: (err: DOMException) => {
+        this.waitingForKeyframe = true;
+        this.onError(`WebCodecs decoder error: ${err.message}`);
+      },
+    });
+
+    const config: VideoDecoderConfig = {
+      codec,
+      optimizeForLatency: true,
+      hardwareAcceleration: 'prefer-hardware',
+    };
+
+    try {
+      this.decoder.configure(config);
+      this.configuredCodec = codec;
+      this.waitingForKeyframe = true;
+    } catch {
+      try {
+        this.decoder.configure({
+          codec,
+          optimizeForLatency: true,
+          hardwareAcceleration: 'no-preference',
+        });
+        this.configuredCodec = codec;
+        this.waitingForKeyframe = true;
+      } catch (fallbackErr) {
+        this.onError(
+          `Konfigurasi VideoDecoder gagal (${codec}): ${
+            fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)
+          }`,
+        );
+      }
+    }
+  }
+
+  private renderFrame(frame: VideoFrame): void {
+    const w = frame.displayWidth || frame.codedWidth;
+    const h = frame.displayHeight || frame.codedHeight;
+    if (w > 0 && h > 0) {
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+      this.videoWidth = w;
+      this.videoHeight = h;
+      this.ctx?.drawImage(frame, 0, 0, w, h);
+    }
+
+    this.decodedFrames += 1;
+    this.fpsWindowFrames += 1;
+    this.updateRateWindow(this.configuredCodec ?? '-');
+  }
+
+  private updateRateWindow(codecLabel: string): void {
+    const now = performance.now();
+    const elapsed = now - this.fpsWindowStart;
+    if (elapsed >= 1000) {
+      this.currentFps = Math.round((this.fpsWindowFrames * 1000) / elapsed);
+      this.currentBitrateKbps = Math.round((this.bytesWindow * 8) / elapsed);
+      this.fpsWindowFrames = 0;
+      this.bytesWindow = 0;
+      this.fpsWindowStart = now;
+      this.emitStats(codecLabel);
+    } else if (this.decodedFrames === 1) {
+      this.emitStats(codecLabel);
+    }
+  }
+
+  private emitStats(codecLabel?: string): void {
+    this.onStats({
+      fps: this.currentFps,
+      width: this.videoWidth,
+      height: this.videoHeight,
+      codec: codecLabel ?? this.configuredCodec ?? '-',
+      bitrateKbps: this.currentBitrateKbps,
+      decodedFrames: this.decodedFrames,
+      droppedFrames: this.droppedFrames,
+    });
   }
 }

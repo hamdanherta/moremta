@@ -1,0 +1,491 @@
+package com.moremta.app.controller
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.util.Log
+import android.view.Surface
+import com.moremta.app.BuildConfig
+import com.moremta.app.data.ConnectionHistoryEntry
+import com.moremta.app.data.MoremtaStore
+import com.moremta.app.data.TrustedHost
+import com.moremta.app.protocol.AuthAcceptPayload
+import com.moremta.app.protocol.AuthChallengePayload
+import com.moremta.app.protocol.AuthRejectPayload
+import com.moremta.app.protocol.AuthRequestPayload
+import com.moremta.app.protocol.BinaryFrameCodec
+import com.moremta.app.protocol.ClipboardSyncPayload
+import com.moremta.app.protocol.ErrorPayload
+import com.moremta.app.protocol.HelloAckPayload
+import com.moremta.app.protocol.HelloPayload
+import com.moremta.app.protocol.InputGesturePayload
+import com.moremta.app.protocol.InputKeyPayload
+import com.moremta.app.protocol.MessageEnvelope
+import com.moremta.app.protocol.PingPayload
+import com.moremta.app.protocol.PongPayload
+import com.moremta.app.protocol.ProtocolConstants
+import com.moremta.app.protocol.ProtocolJson
+import com.moremta.app.protocol.VideoConfigPayload
+import com.moremta.app.protocol.VideoControlPayload
+import com.moremta.app.security.CryptoUtils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+enum class ControllerConnStatus {
+    IDLE,
+    CONNECTING,
+    AWAITING_SAS_OR_AUTH,
+    CONNECTED,
+    ERROR,
+}
+
+data class ControllerSessionState(
+    val status: ControllerConnStatus = ControllerConnStatus.IDLE,
+    val targetIp: String = "",
+    val targetPort: Int = ProtocolConstants.DEFAULT_PORT,
+    val hostName: String = "",
+    val hostUuid: String = "",
+    val hostId: String = "",
+    val certFingerprint: String = "",
+    val sasCode: String = "",
+    val requireSas: Boolean = false,
+    val tofuMismatch: Boolean = false,
+    val supportedModes: List<String> = emptyList(),
+    val passwordSalt: String? = null,
+    val pbkdf2Iterations: Int = ProtocolConstants.PBKDF2_ITERATIONS,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val pingMs: Long? = null,
+    val viewOnly: Boolean = false,
+    val statusMessage: String = "Pilih perangkat di LAN atau masukkan IP/ID.",
+    val errorMessage: String? = null,
+    val emergencyBitmap: Bitmap? = null,
+)
+
+/**
+ * Klien Android Controller (Fase 6):
+ * Terhubung via WSS ke Host Android lain, verifikasi TOFU + SAS 6 digit, autentikasi,
+ * decode video H.264 lewat MediaCodec ke Surface, dan kirim gesture/navigasi/clipboard.
+ */
+class AndroidRemoteClient(private val store: MoremtaStore) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _state = MutableStateFlow(ControllerSessionState())
+    val state: StateFlow<ControllerSessionState> = _state.asStateFlow()
+
+    private var webSocket: WebSocket? = null
+    private var pingJob: Job? = null
+    private var decoder: MediaCodec? = null
+    private var renderSurface: Surface? = null
+
+    private var clientNonce: String = ""
+    private var serverNonce: String = ""
+    private var observedCertFp: String = ""
+    private var pingSeq: Long = 0L
+
+    fun attachSurface(surface: Surface?) {
+        renderSurface = surface
+        if (surface != null && _state.value.videoWidth > 0 && _state.value.videoHeight > 0) {
+            configureDecoder(_state.value.videoWidth, _state.value.videoHeight)
+        }
+    }
+
+    fun connect(
+        ip: String,
+        port: Int = ProtocolConstants.DEFAULT_PORT,
+        connectMethod: String = "ip",
+        targetId: String? = null,
+        expectedQrFp: String? = null,
+    ) {
+        disconnect("RECONNECTING")
+        clientNonce = CryptoUtils.generateRandomHex(32)
+        serverNonce = ""
+        observedCertFp = ""
+
+        _state.update {
+            ControllerSessionState(
+                status = ControllerConnStatus.CONNECTING,
+                targetIp = ip,
+                targetPort = port,
+                statusMessage = "Menghubungkan secara aman (WSS) ke $ip:$port...",
+            )
+        }
+
+        val trustManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                val leaf = chain?.firstOrNull()
+                if (leaf != null) {
+                    observedCertFp = CryptoUtils.sha256Hex(leaf.encoded)
+                }
+            }
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustManager), SecureRandom())
+        }
+
+        val client = OkHttpClient.Builder()
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+
+        val url = "wss://$ip:$port${ProtocolConstants.WS_CONTROL_PATH}"
+        val request = Request.Builder().url(url).build()
+
+        webSocket = client.newWebSocket(
+            request,
+            object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
+                    if (expectedQrFp != null && observedCertFp.isNotBlank() &&
+                        !observedCertFp.equals(expectedQrFp, ignoreCase = true)
+                    ) {
+                        _state.update {
+                            it.copy(
+                                status = ControllerConnStatus.ERROR,
+                                tofuMismatch = true,
+                                errorMessage = "PERINGATAN KEAMANAN: Sertifikat TLS tidak cocok dengan QR Code!",
+                            )
+                        }
+                        ws.close(1008, "QR fingerprint mismatch")
+                        return
+                    }
+
+                    val persisted = store.state.value
+                    sendJson(
+                        "hello",
+                        ProtocolJson.encodeToJsonElement(
+                            HelloPayload(
+                                clientId = persisted.hostUuid,
+                                clientName = persisted.settings.deviceName,
+                                platform = "android",
+                                appVersion = BuildConfig.VERSION_NAME,
+                                connectMethod = connectMethod,
+                                targetId = targetId,
+                                clientNonce = clientNonce,
+                                purpose = "control",
+                            ),
+                        ),
+                    )
+                }
+
+                override fun onMessage(ws: WebSocket, text: String) {
+                    handleTextMessage(text, ip, port, expectedQrFp)
+                }
+
+                override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                    handleBinaryFrame(bytes.toByteArray())
+                }
+
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    _state.update {
+                        it.copy(
+                            status = ControllerConnStatus.ERROR,
+                            errorMessage = "Koneksi gagal: ${t.message ?: "tidak dapat dijangkau"}",
+                        )
+                    }
+                    stopDecoder()
+                }
+
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    pingJob?.cancel()
+                    stopDecoder()
+                    if (_state.value.status == ControllerConnStatus.CONNECTED) {
+                        _state.update {
+                            it.copy(
+                                status = ControllerConnStatus.IDLE,
+                                statusMessage = "Sesi ditutup ($reason)",
+                            )
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    fun submitAuth(mode: String, password: String?, rememberDevice: Boolean) {
+        val st = _state.value
+        val proof = if (mode == "password" && !password.isNullOrEmpty() && st.passwordSalt != null) {
+            val verifier = CryptoUtils.derivePasswordVerifier(password, st.passwordSalt, st.pbkdf2Iterations)
+            CryptoUtils.computeAuthProofHex(verifier, serverNonce, clientNonce, st.certFingerprint)
+        } else {
+            null
+        }
+        sendJson(
+            "auth_request",
+            ProtocolJson.encodeToJsonElement(
+                AuthRequestPayload(
+                    mode = mode,
+                    passwordProof = proof,
+                    rememberDevice = rememberDevice,
+                    sasConfirmed = true,
+                ),
+            ),
+        )
+        _state.update { it.copy(statusMessage = "Menunggu persetujuan Host...") }
+    }
+
+    fun sendGesture(gesture: InputGesturePayload) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED || _state.value.viewOnly) return
+        sendJson("input_gesture", ProtocolJson.encodeToJsonElement(gesture))
+    }
+
+    fun sendKey(key: InputKeyPayload) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED || _state.value.viewOnly) return
+        sendJson("input_key", ProtocolJson.encodeToJsonElement(key))
+    }
+
+    fun sendClipboard(text: String) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("clipboard_sync", ProtocolJson.encodeToJsonElement(ClipboardSyncPayload(text = text)))
+    }
+
+    fun requestPreset(preset: String) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "set_preset", preset = preset)))
+    }
+
+    fun disconnect(reason: String = "USER_DISCONNECTED") {
+        pingJob?.cancel()
+        pingJob = null
+        runCatching {
+            webSocket?.close(1000, reason)
+        }
+        webSocket = null
+        stopDecoder()
+        if (reason != "RECONNECTING") {
+            _state.update { ControllerSessionState(statusMessage = "Terputus.") }
+        }
+    }
+
+    fun destroy() {
+        disconnect()
+        scope.cancel()
+    }
+
+    private fun handleTextMessage(text: String, ip: String, port: Int, expectedQrFp: String?) {
+        val env = runCatching { ProtocolJson.decodeFromString<MessageEnvelope>(text) }.getOrNull() ?: return
+        when (env.type) {
+            "hello_ack" -> {
+                val ack = runCatching { ProtocolJson.decodeFromJsonElement<HelloAckPayload>(env.payload) }.getOrNull() ?: return
+                serverNonce = ack.serverNonce
+                val fp = observedCertFp.ifBlank { ack.certFingerprint }
+                val tofu = store.verifyHostTofu(ack.hostUuid, fp)
+                if (tofu == false) {
+                    _state.update {
+                        it.copy(
+                            status = ControllerConnStatus.ERROR,
+                            tofuMismatch = true,
+                            hostUuid = ack.hostUuid,
+                            hostName = ack.hostName,
+                            certFingerprint = fp,
+                            errorMessage = "PERINGATAN KEAMANAN: Sertifikat TLS ${ack.hostName} BERUBAH! Kemungkinan MITM atau aplikasi diinstal ulang.",
+                        )
+                    }
+                    webSocket?.close(1008, "TOFU mismatch")
+                    return
+                }
+
+                val sas = CryptoUtils.computeSasCode(fp, clientNonce, serverNonce)
+                val qrMatched = expectedQrFp != null && expectedQrFp.equals(fp, ignoreCase = true)
+                _state.update {
+                    it.copy(
+                        hostUuid = ack.hostUuid,
+                        hostId = ack.hostId,
+                        hostName = ack.hostName,
+                        certFingerprint = fp,
+                        sasCode = CryptoUtils.formatSasCode(sas),
+                        requireSas = !qrMatched && tofu == null,
+                        viewOnly = ack.viewOnly,
+                        supportedModes = ack.supportedAuthModes,
+                    )
+                }
+            }
+
+            "auth_challenge" -> {
+                val ch = runCatching { ProtocolJson.decodeFromJsonElement<AuthChallengePayload>(env.payload) }.getOrNull() ?: return
+                _state.update {
+                    it.copy(
+                        status = ControllerConnStatus.AWAITING_SAS_OR_AUTH,
+                        supportedModes = ch.modes,
+                        passwordSalt = ch.passwordSalt,
+                        pbkdf2Iterations = ch.pbkdf2Iterations,
+                        statusMessage = "Verifikasi keamanan & autentikasi diperlukan.",
+                    )
+                }
+            }
+
+            "auth_accept" -> {
+                val acc = runCatching { ProtocolJson.decodeFromJsonElement<AuthAcceptPayload>(env.payload) }.getOrNull() ?: return
+                val st = _state.value
+                if (st.hostUuid.isNotBlank() && st.certFingerprint.isNotBlank()) {
+                    store.saveTrustedHost(
+                        TrustedHost(
+                            hostUuid = st.hostUuid,
+                            hostId = st.hostId,
+                            hostName = st.hostName,
+                            certFingerprint = st.certFingerprint,
+                            lastIp = ip,
+                            port = port,
+                        ),
+                    )
+                }
+                store.addHistory(
+                    ConnectionHistoryEntry(
+                        remoteName = st.hostName.ifBlank { ip },
+                        remoteId = st.hostId,
+                        remoteIp = ip,
+                        port = port,
+                        direction = "outgoing",
+                    ),
+                )
+                _state.update {
+                    it.copy(
+                        status = ControllerConnStatus.CONNECTED,
+                        viewOnly = acc.viewOnly,
+                        statusMessage = "Terhubung ke ${it.hostName}",
+                        errorMessage = null,
+                    )
+                }
+                startPingLoop()
+            }
+
+            "auth_reject" -> {
+                val rej = runCatching { ProtocolJson.decodeFromJsonElement<AuthRejectPayload>(env.payload) }.getOrNull() ?: return
+                _state.update {
+                    it.copy(
+                        status = ControllerConnStatus.ERROR,
+                        errorMessage = "Autentikasi ditolak: ${rej.reason}",
+                    )
+                }
+            }
+
+            "video_config" -> {
+                val cfg = runCatching { ProtocolJson.decodeFromJsonElement<VideoConfigPayload>(env.payload) }.getOrNull() ?: return
+                _state.update { it.copy(videoWidth = cfg.width, videoHeight = cfg.height) }
+                if (renderSurface != null) {
+                    configureDecoder(cfg.width, cfg.height)
+                }
+            }
+
+            "pong" -> {
+                val pong = runCatching { ProtocolJson.decodeFromJsonElement<PongPayload>(env.payload) }.getOrNull() ?: return
+                val rtt = (System.currentTimeMillis() - pong.echoSentAtMs).coerceAtLeast(0L)
+                _state.update { it.copy(pingMs = rtt) }
+            }
+
+            "error" -> {
+                val err = runCatching { ProtocolJson.decodeFromJsonElement<ErrorPayload>(env.payload) }.getOrNull() ?: return
+                _state.update { it.copy(errorMessage = "${err.code}: ${err.message}") }
+            }
+        }
+    }
+
+    private fun handleBinaryFrame(bytes: ByteArray) {
+        if (bytes.isEmpty() || bytes[0] != BinaryFrameCodec.TYPE_VIDEO) return
+        val packet = runCatching { BinaryFrameCodec.decodeVideoFrame(bytes) }.getOrNull() ?: return
+        if (packet.isEmergencyJpeg) {
+            val bmp = BitmapFactory.decodeByteArray(packet.payload, 0, packet.payload.size)
+            if (bmp != null) {
+                _state.update { it.copy(emergencyBitmap = bmp) }
+            }
+            return
+        }
+        feedDecoder(packet.payload, packet.ptsUs, packet.isCodecConfig)
+    }
+
+    private fun configureDecoder(width: Int, height: Int) {
+        val surface = renderSurface ?: return
+        stopDecoder()
+        runCatching {
+            val codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            codec.configure(format, surface, null, 0)
+            codec.start()
+            decoder = codec
+        }.onFailure {
+            Log.e(TAG, "Gagal memulai MediaCodec decoder: ${it.message}")
+        }
+    }
+
+    private fun feedDecoder(data: ByteArray, ptsUs: Long, isConfig: Boolean) {
+        val codec = decoder ?: return
+        runCatching {
+            val inIdx = codec.dequeueInputBuffer(5_000)
+            if (inIdx >= 0) {
+                val buf = codec.getInputBuffer(inIdx)
+                buf?.clear()
+                buf?.put(data)
+                val flags = if (isConfig) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
+                codec.queueInputBuffer(inIdx, 0, data.size, ptsUs, flags)
+            }
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                val outIdx = codec.dequeueOutputBuffer(info, 0)
+                if (outIdx >= 0) {
+                    codec.releaseOutputBuffer(outIdx, true)
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun stopDecoder() {
+        runCatching { decoder?.stop() }
+        runCatching { decoder?.release() }
+        decoder = null
+    }
+
+    private fun startPingLoop() {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            while (isActive) {
+                delay(3000L)
+                pingSeq++
+                sendJson(
+                    "ping",
+                    ProtocolJson.encodeToJsonElement(
+                        PingPayload(seq = pingSeq, sentAtMs = System.currentTimeMillis()),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun sendJson(type: String, payload: kotlinx.serialization.json.JsonElement) {
+        val env = MessageEnvelope(type = type, payload = payload)
+        webSocket?.send(ProtocolJson.encodeToString(env))
+    }
+
+    companion object {
+        private const val TAG = "MoremtaAndroidClient"
+    }
+}

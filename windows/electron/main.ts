@@ -1,16 +1,67 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
+import { parseQrUri } from './crypto';
+import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
+import { WindowsStore } from './store';
+import { ConnectRequest, MoremtaWssClient } from './wssClient';
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+let store: WindowsStore;
+let discovery: WindowsLanDiscovery;
+let wssClient: MoremtaWssClient;
+
+function createTrayIcon(): Electron.NativeImage {
+  // 16x16 crisp blue square PNG (solid brand icon for system tray)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0F6CBD"/><rect x="8" y="6" width="16" height="20" rx="3" fill="none" stroke="#FFFFFF" stroke-width="2.5"/><circle cx="16" cy="22" r="1.5" fill="#FFFFFF"/></svg>`;
+  return nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+}
+
+function setupTray() {
+  if (tray) return;
+  tray = new Tray(createTrayIcon());
+  tray.setToolTip('Moremta Controller');
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Buka Moremta',
+      click: () => {
+        mainWindow?.show();
+        mainWindow?.focus();
+      },
+    },
+    {
+      label: 'Pindai Perangkat LAN',
+      click: () => discovery?.scanNow(),
+    },
+    { type: 'separator' },
+    {
+      label: 'Keluar',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+  tray.setContextMenu(menu);
+  tray.on('double-click', () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+  });
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1100,
-    height: 760,
-    minWidth: 760,
-    minHeight: 560,
-    backgroundColor: '#F4F7FB',
-    title: 'Moremta — Controller (Fase 1 PoC)',
+    width: 1240,
+    height: 820,
+    minWidth: 900,
+    minHeight: 620,
+    backgroundColor: '#F3F6FA',
+    title: 'Moremta — Controller Desktop',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -26,23 +77,236 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && store.getState().settings.minimizeToTray) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 }
 
+function registerIpc() {
+  ipcMain.handle('moremta:get-state', () => ({
+    persisted: store.getState(),
+    session: wssClient.getSnapshot(),
+    localIp: getPrimaryLocalIpv4(),
+    hostname: os.hostname(),
+    appVersion: '1.0.0',
+  }));
+
+  ipcMain.handle('moremta:update-settings', (_e, partial) => {
+    const next = store.updateSettings(partial);
+    return next;
+  });
+
+  ipcMain.handle('moremta:regenerate-id', () => store.regenerateDeviceId9());
+  ipcMain.handle('moremta:revoke-host', (_e, hostUuid: string) => store.revokeTrustedHost(hostUuid));
+  ipcMain.handle('moremta:clear-history', () => store.clearHistory());
+  ipcMain.handle('moremta:scan-lan', () => {
+    discovery.scanNow();
+    return true;
+  });
+
+  ipcMain.handle('moremta:connect', (_e, req: ConnectRequest) => {
+    wssClient.connect(req);
+    return true;
+  });
+
+  ipcMain.handle('moremta:connect-qr', (_e, qrUri: string) => {
+    const parsed = parseQrUri(qrUri);
+    if (!parsed) return { ok: false, error: 'URI QR tidak valid (harus diawali moremta://connect?...)' };
+    wssClient.connect({
+      ip: parsed.ip,
+      port: parsed.port,
+      connectMethod: 'qr',
+      targetId: parsed.id,
+      expectedQrFp: parsed.fp,
+    });
+    return { ok: true };
+  });
+
+  ipcMain.handle('moremta:submit-auth', (_e, payload: { mode: 'accept_reject' | 'password'; password: string | null; rememberDevice: boolean }) => {
+    wssClient.submitAuth(payload.mode, payload.password, payload.rememberDevice);
+    return true;
+  });
+
+  ipcMain.handle('moremta:disconnect', () => {
+    wssClient.disconnect();
+    return true;
+  });
+
+  ipcMain.on('moremta:input-gesture', (_e, payload) => wssClient.sendGesture(payload));
+  ipcMain.on('moremta:input-touch', (_e, payload) => wssClient.sendTouch(payload));
+  ipcMain.on('moremta:input-key', (_e, payload) => wssClient.sendKey(payload));
+  ipcMain.on('moremta:video-control', (_e, payload: { action: string; preset?: string; targetFps?: number }) => {
+    wssClient.sendVideoControl(payload.action, payload.preset, payload.targetFps);
+  });
+
+  ipcMain.handle('moremta:clipboard-send', () => {
+    const text = clipboard.readText();
+    if (!text) return { ok: false, error: 'Clipboard Windows kosong.' };
+    wssClient.sendClipboard(text);
+    return { ok: true, length: text.length };
+  });
+
+  ipcMain.handle('moremta:pick-and-send-file', async () => {
+    const res = await dialog.showOpenDialog({
+      properties: ['openFile', 'multiSelections'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { ok: false, count: 0 };
+    for (const fp of res.filePaths) {
+      await wssClient.sendFile(fp);
+    }
+    return { ok: true, count: res.filePaths.length };
+  });
+
+  ipcMain.handle('moremta:send-file-path', async (_e, filePath: string) => {
+    await wssClient.sendFile(filePath);
+    return { ok: true };
+  });
+
+  ipcMain.handle('moremta:respond-file-offer', (_e, payload: { transferId: string; accept: boolean }) => {
+    wssClient.respondIncomingFileOffer(payload.transferId, payload.accept);
+    return true;
+  });
+
+  ipcMain.handle('moremta:cancel-transfer', (_e, transferId: string) => {
+    wssClient.cancelTransfer(transferId);
+    return true;
+  });
+
+  ipcMain.handle('moremta:open-download-dir', () => {
+    const dir = store.getState().settings.downloadDir;
+    fs.mkdirSync(dir, { recursive: true });
+    shell.openPath(dir);
+    return true;
+  });
+
+  ipcMain.handle('moremta:save-screenshot', async (_e, dataUrl: string) => {
+    const dir = store.getState().settings.downloadDir;
+    fs.mkdirSync(dir, { recursive: true });
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+    const filePath = path.join(dir, `Moremta_Screenshot_${Date.now()}.png`);
+    fs.writeFileSync(filePath, Buffer.from(base64, 'base64'));
+    return { ok: true, filePath };
+  });
+
+  ipcMain.handle('moremta:save-recording', async (_e, bytes: Uint8Array) => {
+    const dir = store.getState().settings.downloadDir;
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, `Moremta_Record_${Date.now()}.webm`);
+    fs.writeFileSync(filePath, Buffer.from(bytes));
+    return { ok: true, filePath };
+  });
+
+  ipcMain.handle('moremta:diagnose-network', async (_e, targetIp?: string, targetPort?: number) => {
+    const ifaces = os.networkInterfaces();
+    const ipv4List: Array<{ name: string; address: string; netmask: string }> = [];
+    for (const [name, list] of Object.entries(ifaces)) {
+      for (const info of list || []) {
+        if (info.family === 'IPv4' && !info.internal) {
+          ipv4List.push({ name, address: info.address, netmask: info.netmask });
+        }
+      }
+    }
+    let tcpReachable: boolean | null = null;
+    if (targetIp && targetPort) {
+      tcpReachable = await new Promise<boolean>((resolve) => {
+        const s = net.createConnection({ host: targetIp, port: targetPort, timeout: 2500 });
+        s.on('connect', () => {
+          s.destroy();
+          resolve(true);
+        });
+        s.on('error', () => {
+          s.destroy();
+          resolve(false);
+        });
+        s.on('timeout', () => {
+          s.destroy();
+          resolve(false);
+        });
+      });
+    }
+    return {
+      localIp: getPrimaryLocalIpv4(),
+      interfaces: ipv4List,
+      tcpReachable,
+      safeLogs: store.exportSafeLogs(),
+    };
+  });
+
+  ipcMain.handle('moremta:configure-firewall', async () => {
+    const port = store.getState().settings.defaultPort;
+    const udpPort = store.getState().settings.udpDiscoveryPort;
+    const psScript = `netsh advfirewall firewall add rule name="Moremta TCP ${port}" dir=in action=allow protocol=TCP localport=${port} profile=private; netsh advfirewall firewall add rule name="Moremta UDP ${udpPort}" dir=in action=allow protocol=UDP localport=${udpPort} profile=private`;
+    return new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-Command', `Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-Command','${psScript.replace(/'/g, "''")}' -Wait`],
+        (err) => {
+          if (err) resolve({ ok: false, error: err.message });
+          else resolve({ ok: true });
+        },
+      );
+    });
+  });
+
+  ipcMain.handle('moremta:export-logs', () => {
+    const text = store.exportSafeLogs() || '(Belum ada log sesi)';
+    clipboard.writeText(text);
+    return { ok: true, text };
+  });
+}
+
 app.whenReady().then(() => {
+  store = new WindowsStore(app.getPath('userData'));
+  wssClient = new MoremtaWssClient(
+    store,
+    (snap) => {
+      mainWindow?.webContents.send('moremta:session-update', snap);
+    },
+    (packet) => {
+      mainWindow?.webContents.send('moremta:video-packet', packet);
+    },
+    (text) => {
+      clipboard.writeText(text);
+      mainWindow?.webContents.send('moremta:clipboard-received', text);
+    },
+  );
+  discovery = new WindowsLanDiscovery(
+    store.getState().deviceId9,
+    store.getState().settings.udpDiscoveryPort,
+    (devices) => {
+      mainWindow?.webContents.send('moremta:discovery-update', devices);
+    },
+  );
+
+  registerIpc();
   createWindow();
+  setupTray();
+  discovery.start();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+    } else {
+      mainWindow?.show();
     }
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+  discovery?.stop();
+  wssClient?.disconnect();
+});
+
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && !store?.getState().settings.minimizeToTray) {
     app.quit();
   }
 });

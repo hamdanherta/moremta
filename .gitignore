@@ -32,6 +32,7 @@ windows/dist-electron/
 windows/out/
 windows/release/
 windows/.vite/
+*.exe
 *.log
 npm-debug.log*
 yarn-debug.log*
