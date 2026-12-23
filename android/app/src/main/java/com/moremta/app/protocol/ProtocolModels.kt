@@ -13,7 +13,7 @@ object ProtocolConstants {
     const val WS_CONTROL_PATH = "/ws/control"
     const val WS_FILE_PATH = "/ws/file"
     const val PBKDF2_ITERATIONS = 210_000
-    const val ACCEPT_TIMEOUT_SECONDS = 30
+    const val ACCEPT_TIMEOUT_SECONDS = 60
     const val MAX_CLIPBOARD_BYTES = 262_144
     const val FILE_CHUNK_SIZE = 65_536
 }

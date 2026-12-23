@@ -2,31 +2,38 @@
 
 @layer base {
   :root {
-    --bg-canvas: #f3f6fa;
+    --bg-canvas: #f5f5f7;
     --bg-surface: #ffffff;
-    --bg-subtle: #e9eff6;
-    --border-subtle: #d4dfec;
-    --text-primary: #0f172a;
-    --text-secondary: #475569;
-    --accent: #0f6cbd;
-    --accent-hover: #0b5699;
-    --accent-soft: #e0f0ff;
-    --success: #0d7c66;
-    --danger: #c81e1e;
+    --bg-subtle: #ebedf0;
+    --bg-chrome: rgba(255, 255, 255, 0.76);
+    --chrome-highlight: rgba(255, 255, 255, 0.7);
+    --border-subtle: rgba(15, 23, 42, 0.1);
+    --border-strong: rgba(15, 23, 42, 0.18);
+    --text-primary: #1d1d1f;
+    --text-secondary: #6e6e73;
+    --accent: #0071e3;
+    --accent-hover: #0060c4;
+    --accent-soft: rgba(0, 113, 227, 0.12);
+    --success: #16803c;
+    --danger: #d70015;
+    --spring-ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .dark {
-    --bg-canvas: #0d131a;
-    --bg-surface: #151e28;
-    --bg-subtle: #1d2938;
-    --border-subtle: #2b3a4d;
-    --text-primary: #f1f5f9;
-    --text-secondary: #94a3b8;
-    --accent: #4da3ff;
-    --accent-hover: #358de8;
-    --accent-soft: #142d47;
-    --success: #34d399;
-    --danger: #f87171;
+    --bg-canvas: #0c0d10;
+    --bg-surface: #16181d;
+    --bg-subtle: #22252d;
+    --bg-chrome: rgba(22, 24, 29, 0.78);
+    --chrome-highlight: rgba(255, 255, 255, 0.09);
+    --border-subtle: rgba(255, 255, 255, 0.1);
+    --border-strong: rgba(255, 255, 255, 0.2);
+    --text-primary: #f5f5f7;
+    --text-secondary: #98989d;
+    --accent: #2997ff;
+    --accent-hover: #1482eb;
+    --accent-soft: rgba(41, 151, 255, 0.16);
+    --success: #30d158;
+    --danger: #ff453a;
   }
 
   html,
@@ -36,8 +43,22 @@
     margin: 0;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    font-optical-sizing: auto;
+    line-height: 1.48;
     -webkit-font-smoothing: antialiased;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  h1,
+  h2 {
+    letter-spacing: -0.022em;
+    line-height: 1.18;
+  }
+
+  h3 {
+    letter-spacing: -0.012em;
+    line-height: 1.25;
   }
 
   button:not(:disabled),
@@ -50,7 +71,7 @@
 
   button:disabled {
     cursor: not-allowed;
-    opacity: 0.55;
+    opacity: 0.48;
   }
 
   button:focus-visible,
@@ -61,16 +82,39 @@
   }
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.03);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.03);
+}
+
+/* Apple-style translucent floating chrome (capped to top/bottom stage bars) */
+.translucent-chrome {
+  background-color: var(--bg-chrome);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: inset 0 1px 0 var(--chrome-highlight);
+}
+
+/* Instant pointer-down response (§1 Response — kill latency) */
+.tactile-press {
+  transition: transform 90ms ease-out, background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+  will-change: transform;
+}
+
+.tactile-press:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .btn-primary {
   background-color: var(--accent);
   color: #ffffff;
-  transition: background-color 150ms ease, transform 120ms ease;
+  transition: transform 90ms ease-out, background-color 140ms ease;
+  will-change: transform;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -78,20 +122,97 @@
 }
 
 .btn-primary:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .btn-secondary {
   background-color: var(--bg-subtle);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
-  transition: background-color 150ms ease, transform 120ms ease;
+  transition: transform 90ms ease-out, background-color 140ms ease, border-color 140ms ease;
+  will-change: transform;
 }
 
 .btn-secondary:hover:not(:disabled) {
-  filter: brightness(0.96);
+  border-color: var(--border-strong);
 }
 
 .btn-secondary:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
+}
+
+/* Critically damped materialization for modals & toast (§4, §7, §12) */
+@keyframes modal-materialize {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.modal-enter {
+  animation: modal-materialize 220ms var(--spring-ease) both;
+}
+
+@keyframes toast-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.toast-enter {
+  animation: toast-arrive 200ms var(--spring-ease) both;
+}
+
+/* Accessibility: Reduced Motion, Reduced Transparency, Increased Contrast (§14) */
+@media (prefers-reduced-motion: reduce) {
+  html,
+  body,
+  #root,
+  .tactile-press,
+  .btn-primary,
+  .btn-secondary {
+    transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease !important;
+  }
+
+  .tactile-press:active:not(:disabled),
+  .btn-primary:active:not(:disabled),
+  .btn-secondary:active:not(:disabled) {
+    transform: none !important;
+  }
+
+  .modal-enter,
+  .toast-enter {
+    animation: none !important;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .translucent-chrome {
+    background-color: var(--bg-surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: rgba(15, 23, 42, 0.35);
+    --border-strong: rgba(15, 23, 42, 0.55);
+    --text-secondary: #334155;
+  }
+
+  .dark {
+    --border-subtle: rgba(255, 255, 255, 0.32);
+    --border-strong: rgba(255, 255, 255, 0.52);
+    --text-secondary: #cbd5e1;
+  }
 }

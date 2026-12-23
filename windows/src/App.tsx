@@ -136,6 +136,7 @@ interface MoremtaDesktopApi {
     targetId?: string | null;
     expectedQrFp?: string | null;
   }) => Promise<boolean>;
+  connectById: (rawId: string) => Promise<{ ok: boolean; ip?: string; port?: number; name?: string; error?: string }>;
   connectQr: (qrUri: string) => Promise<{ ok: boolean; error?: string }>;
   submitAuth: (payload: {
     mode: 'accept_reject' | 'password';
@@ -227,15 +228,16 @@ export default function App() {
     pendingIncomingOffer: null,
   });
 
-  const [manualIp, setManualIp] = useState('');
+  const [targetIdInput, setTargetIdInput] = useState('');
+  const [isResolvingId, setIsResolvingId] = useState(false);
   const [manualPort, setManualPort] = useState(String(DEFAULT_PORT));
-  const [qrInput, setQrInput] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [rememberDevice, setRememberDevice] = useState(true);
   const [textDraft, setTextDraft] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const [diagResult, setDiagResult] = useState<{
     localIp: string;
     interfaces: Array<{ name: string; address: string; netmask: string }>;
@@ -347,37 +349,55 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [api, persisted?.settings.enableKeyboardShortcuts, session.status, session.viewOnly]);
 
-  const handleConnectManual = async (e: React.FormEvent) => {
+  const handleConnectById = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!api) return;
-    const ip = manualIp.trim();
-    const port = Number(manualPort.trim()) || DEFAULT_PORT;
-    if (!ip) {
-      showToast(isEn ? 'Enter Android IP address first.' : 'Masukkan alamat IP HP Android terlebih dahulu.');
+    const digits = targetIdInput.replace(/\D/g, '');
+    if (digits.length !== 9) {
+      showToast(isEn ? 'Enter a 9-digit device ID.' : 'Masukkan ID 9 digit HP Android (contoh: 482 917 305).');
       return;
     }
-    await api.connect({ ip, port, connectMethod: 'ip' });
-  };
-
-  const handleConnectQr = async () => {
-    if (!api || !qrInput.trim()) return;
-    const res = await api.connectQr(qrInput.trim());
-    if (!res.ok) showToast(res.error || 'URI QR tidak valid.');
+    setIsResolvingId(true);
+    try {
+      const res = await api.connectById(digits);
+      if (!res.ok) {
+        showToast(res.error || 'Perangkat tidak ditemukan.');
+      }
+    } finally {
+      setIsResolvingId(false);
+    }
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (session.status !== 'connected' || session.viewOnly || !canvasRef.current) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
     const pt = computeNormalizedCanvasTap(e.clientX, e.clientY, canvasRef.current.getBoundingClientRect());
     if (!pt) return;
     dragStartRef.current = { x: pt.x, y: pt.y, ts: Date.now() };
+    setLivePointer({ xPct: pt.x * 100, yPct: pt.y * 100, active: true });
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragStartRef.current || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    setLivePointer({ xPct: x * 100, yPct: y * 100, active: true });
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setLivePointer(null);
     if (session.status !== 'connected' || session.viewOnly || !canvasRef.current || !dragStartRef.current) return;
     const start = dragStartRef.current;
     dragStartRef.current = null;
-    const end = computeNormalizedCanvasTap(e.clientX, e.clientY, canvasRef.current.getBoundingClientRect());
-    if (!end) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const end = {
+      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+    };
     const elapsed = Math.max(30, Date.now() - start.ts);
     const dist = Math.hypot(end.x - start.x, end.y - start.y);
 
@@ -395,6 +415,14 @@ export default function App() {
     } else {
       api?.sendGesture({ gesture: 'tap', x1: end.x, y1: end.y, durationMs: 50 });
     }
+  };
+
+  const handleCanvasPointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStartRef.current = null;
+    setLivePointer(null);
   };
 
   const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -517,7 +545,7 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm font-medium transition-colors ${
+                className={`tactile-press flex items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm font-medium ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
@@ -564,7 +592,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className="fixed right-5 top-5 z-50 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-sm shadow-lg"
+            className="toast-enter surface-card fixed right-5 top-5 z-50 rounded-xl px-4 py-2.5 text-sm shadow-lg"
           >
             {toast}
           </div>
@@ -585,6 +613,49 @@ export default function App() {
           <div className="flex flex-1 overflow-hidden">
             {/* Connection Sidebar */}
             <section className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-[var(--border-subtle)] p-4">
+              {/* Connect via 9-Digit ID (Single Clean Method) */}
+              <form onSubmit={handleConnectById} className="surface-card flex flex-col gap-3 rounded-xl p-4">
+                <h2 className="text-sm font-semibold">
+                  {isEn ? 'Connect with 9-Digit ID' : 'Sambung dengan ID 9 Digit'}
+                </h2>
+                <div>
+                  <label htmlFor="target-id9" className="mb-1 block text-xs text-[var(--text-secondary)]">
+                    {isEn ? 'Android Device ID' : 'ID Perangkat HP Android'}
+                  </label>
+                  <input
+                    id="target-id9"
+                    type="text"
+                    value={targetIdInput}
+                    onChange={(e) => setTargetIdInput(e.target.value)}
+                    placeholder="482 917 305"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base font-mono tracking-wider"
+                  />
+                </div>
+                {session.status === 'connected' || session.status === 'connecting' || session.status === 'reconnecting' ? (
+                  <button
+                    type="button"
+                    onClick={() => api?.disconnect()}
+                    className="rounded-lg bg-[var(--danger)] px-4 py-2 text-sm font-semibold text-white"
+                  >
+                    {isEn ? 'Disconnect' : 'Putuskan Koneksi'}
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={isResolvingId}
+                    className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold"
+                  >
+                    {isResolvingId
+                      ? isEn
+                        ? 'Searching LAN...'
+                        : 'Mencari di LAN...'
+                      : isEn
+                        ? 'Connect by ID'
+                        : 'Hubungkan via ID'}
+                  </button>
+                )}
+              </form>
+
               {/* LAN Discovery */}
               <div className="surface-card rounded-xl p-4">
                 <div className="mb-3 flex items-center justify-between">
@@ -639,80 +710,12 @@ export default function App() {
                   </div>
                 )}
               </div>
-
-              {/* Manual IP Connect */}
-              <form onSubmit={handleConnectManual} className="surface-card flex flex-col gap-3 rounded-xl p-4">
-                <h2 className="text-sm font-semibold">
-                  {isEn ? 'Direct IP Connection (WSS)' : 'Sambung Langsung via IP (WSS)'}
-                </h2>
-                <div>
-                  <label htmlFor="host-ip" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    {isEn ? 'Android IP Address' : 'Alamat IP Android'}
-                  </label>
-                  <input
-                    id="host-ip"
-                    type="text"
-                    value={manualIp}
-                    onChange={(e) => setManualIp(e.target.value)}
-                    placeholder="192.168.1.25"
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="host-port" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    Port TCP
-                  </label>
-                  <input
-                    id="host-port"
-                    type="text"
-                    value={manualPort}
-                    onChange={(e) => setManualPort(e.target.value)}
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm font-mono"
-                  />
-                </div>
-                {session.status === 'connected' || session.status === 'connecting' || session.status === 'reconnecting' ? (
-                  <button
-                    type="button"
-                    onClick={() => api?.disconnect()}
-                    className="rounded-lg bg-[var(--danger)] px-4 py-2 text-sm font-semibold text-white"
-                  >
-                    {isEn ? 'Disconnect' : 'Putuskan Koneksi'}
-                  </button>
-                ) : (
-                  <button type="submit" className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold">
-                    {isEn ? 'Connect Securely' : 'Hubungkan Aman'}
-                  </button>
-                )}
-              </form>
-
-              {/* QR URI Connect */}
-              <div className="surface-card flex flex-col gap-2.5 rounded-xl p-4">
-                <label htmlFor="qr-uri" className="text-sm font-semibold">
-                  {isEn ? 'Connect via QR URI' : 'Sambung via URI QR'}
-                </label>
-                <input
-                  id="qr-uri"
-                  type="text"
-                  value={qrInput}
-                  onChange={(e) => setQrInput(e.target.value)}
-                  placeholder="moremta://connect?v=1&..."
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={handleConnectQr}
-                  disabled={!qrInput.trim()}
-                  className="btn-secondary rounded-lg px-3 py-1.5 text-xs font-semibold"
-                >
-                  {isEn ? 'Verify & Connect' : 'Verifikasi & Sambung'}
-                </button>
-              </div>
             </section>
 
             {/* Remote Screen Stage */}
             <section className="flex flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
               {/* Top Action & Metrics Bar */}
-              <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+              <header className="translucent-chrome flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
                 <div className="flex items-center gap-3 text-xs">
                   <span className="font-semibold text-[var(--text-primary)]">{session.statusText}</span>
                   {session.viewOnly && (
@@ -721,7 +724,7 @@ export default function App() {
                     </span>
                   )}
                   {persisted?.settings.showPerformanceMetrics && session.status === 'connected' && (
-                    <span className="font-mono text-[var(--text-secondary)]">
+                    <span className="tabular-nums font-mono text-[var(--text-secondary)]">
                       {stats.width}x{stats.height} • {stats.fps} FPS • {stats.bitrateKbps} kbps •{' '}
                       {session.pingMs ?? '-'} ms
                     </span>
@@ -783,17 +786,50 @@ export default function App() {
                 </div>
               )}
 
-              {/* Canvas Viewport */}
+              {/* Canvas Viewport — exact phone aspect ratio, never stretched */}
               <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
-                <canvas
-                  ref={canvasRef}
-                  onPointerDown={handleCanvasPointerDown}
-                  onPointerUp={handleCanvasPointerUp}
-                  onWheel={handleCanvasWheel}
-                  className={`max-h-full max-w-full rounded-xl border border-[var(--border-subtle)] bg-slate-950 shadow-lg ${
-                    session.status === 'connected' ? 'block' : 'hidden'
+                <div
+                  className={`relative flex items-center justify-center ${
+                    session.status === 'connected' ? 'h-full w-full' : 'hidden'
                   }`}
-                />
+                >
+                  <div
+                    className="relative max-h-full max-w-full"
+                    style={{
+                      aspectRatio:
+                        stats.width > 0 && stats.height > 0
+                          ? `${stats.width} / ${stats.height}`
+                          : session.videoWidth > 0 && session.videoHeight > 0
+                            ? `${session.videoWidth} / ${session.videoHeight}`
+                            : '9 / 20',
+                      height:
+                        (stats.height || session.videoHeight || 20) >= (stats.width || session.videoWidth || 9)
+                          ? '100%'
+                          : 'auto',
+                      width:
+                        (stats.height || session.videoHeight || 20) >= (stats.width || session.videoWidth || 9)
+                          ? 'auto'
+                          : '100%',
+                    }}
+                  >
+                    <canvas
+                      ref={canvasRef}
+                      onPointerDown={handleCanvasPointerDown}
+                      onPointerMove={handleCanvasPointerMove}
+                      onPointerUp={handleCanvasPointerUp}
+                      onPointerCancel={handleCanvasPointerCancel}
+                      onWheel={handleCanvasWheel}
+                      className="h-full w-full rounded-[24px] border border-[var(--border-subtle)] bg-slate-950 shadow-2xl"
+                    />
+                    {livePointer?.active && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--accent)] bg-[var(--accent-soft)]"
+                        style={{ left: `${livePointer.xPct}%`, top: `${livePointer.yPct}%` }}
+                      />
+                    )}
+                  </div>
+                </div>
 
                 {session.status !== 'connected' && (
                   <div className="surface-card max-w-md rounded-2xl p-6 text-center">
@@ -811,7 +847,7 @@ export default function App() {
 
               {/* Bottom Keyboard + Android Navigation Bar */}
               {session.status === 'connected' && (
-                <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+                <footer className="translucent-chrome flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2.5">
                   <form
                     className="flex flex-1 items-center gap-2"
                     onSubmit={(e) => {
@@ -1223,7 +1259,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={async () => {
-                      const res = await api?.diagnoseNetwork(manualIp.trim() || undefined, Number(manualPort) || DEFAULT_PORT);
+                      const res = await api?.diagnoseNetwork(undefined, Number(manualPort) || DEFAULT_PORT);
                       if (res) setDiagResult(res);
                     }}
                     className="btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold"
@@ -1268,7 +1304,7 @@ export default function App() {
         {/* MODAL: SAS 6 DIGIT & AUTH (Fase 2) */}
         {session.status === 'awaiting_auth' && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
-            <div className="surface-card w-full max-w-md space-y-4 rounded-2xl p-6">
+            <div className="modal-enter surface-card w-full max-w-md space-y-4 rounded-2xl p-6">
               <h2 className="text-lg font-bold">
                 {isEn ? `Authenticate with ${session.hostName}` : `Verifikasi ${session.hostName}`}
               </h2>
@@ -1340,7 +1376,7 @@ export default function App() {
         {/* MODAL: TOFU MISMATCH WARNING */}
         {session.tofuMismatch && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-            <div className="surface-card w-full max-w-md space-y-4 rounded-2xl border-2 border-[var(--danger)] p-6">
+            <div className="modal-enter surface-card w-full max-w-md space-y-4 rounded-2xl border-2 border-[var(--danger)] p-6">
               <h2 className="text-lg font-bold text-[var(--danger)]">
                 {isEn ? 'Security Warning: TLS Certificate Changed' : 'Peringatan Keamanan: Sertifikat TLS Berubah'}
               </h2>
@@ -1370,7 +1406,7 @@ export default function App() {
         {/* MODAL: INCOMING FILE OFFER */}
         {session.pendingIncomingOffer && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
-            <div className="surface-card w-full max-w-md space-y-4 rounded-2xl p-6">
+            <div className="modal-enter surface-card w-full max-w-md space-y-4 rounded-2xl p-6">
               <h2 className="text-lg font-bold">{isEn ? 'Incoming File Offer' : 'Terima File dari HP?'}</h2>
               <div className="text-sm">
                 <div className="font-semibold">{session.pendingIncomingOffer.fileName}</div>

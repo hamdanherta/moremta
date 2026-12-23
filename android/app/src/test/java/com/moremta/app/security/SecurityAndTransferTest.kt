@@ -99,6 +99,108 @@ class SecurityAndTransferTest {
     }
 
     @Test
+    fun `HostWebSocketServer starts TLS WSS and responds to hello over real socket`() {
+        val tempDir = Files.createTempDirectory("moremta_wss_test").toFile()
+        val store = com.moremta.app.data.MoremtaStore(tempDir)
+        val pwdStore = SecurePasswordStore(tempDir)
+        val ftMgr = FileTransferManager(tempDir)
+        val identity = TlsCertificateManager.getOrCreateIdentity(tempDir, "Test Phone")
+        val testPort = 47891
+
+        val server = com.moremta.app.server.HostWebSocketServer(
+            port = testPort,
+            tlsIdentity = identity,
+            store = store,
+            passwordStore = pwdStore,
+            fileTransferManager = ftMgr,
+            callbacks = object : com.moremta.app.server.HostServerCallbacks {
+                override fun getVideoConfig() = null
+                override fun getCachedConfigPacket() = null
+                override fun isAccessibilityActive() = true
+                override fun isCaptureActive() = true
+                override fun getCaptureMode() = "mediaprojection"
+                override fun onPendingAuthRequest(prompt: com.moremta.app.server.PendingAuthPrompt) {
+                    prompt.decision.complete(true)
+                }
+                override fun onAuthPromptDismissed() {}
+                override fun onPendingFileOffer(prompt: com.moremta.app.server.PendingFileOfferPrompt) {
+                    prompt.decision.complete(true)
+                }
+                override fun onClientConnected(clientName: String, clientIp: String, clientId: String) {}
+                override fun onClientDisconnected(reason: String) {}
+                override fun onRequestKeyFrame() {}
+                override fun onVideoPresetChanged(preset: String, targetFps: Int?) {}
+                override fun onVideoPauseChanged(paused: Boolean) {}
+                override fun onGestureInput(gesture: com.moremta.app.protocol.InputGesturePayload) = true
+                override fun onTouchInput(touch: com.moremta.app.protocol.InputTouchPayload) = true
+                override fun onKeyInput(key: com.moremta.app.protocol.InputKeyPayload) = true
+                override fun onClipboardReceived(text: String) {}
+            },
+        )
+
+        try {
+            server.start()
+            val latch = java.util.concurrent.CountDownLatch(1)
+            var receivedHelloAck = false
+            var observedFp = ""
+
+            val tm = object : javax.net.ssl.X509TrustManager {
+                override fun checkClientTrusted(c: Array<out java.security.cert.X509Certificate>?, a: String?) {}
+                override fun checkServerTrusted(c: Array<out java.security.cert.X509Certificate>?, a: String?) {
+                    c?.firstOrNull()?.let { observedFp = CryptoUtils.sha256Hex(it.encoded) }
+                }
+                override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+            }
+            val sslCtx = javax.net.ssl.SSLContext.getInstance("TLS").apply {
+                init(null, arrayOf(tm), java.security.SecureRandom())
+            }
+            val client = okhttp3.OkHttpClient.Builder()
+                .sslSocketFactory(sslCtx.socketFactory, tm)
+                .hostnameVerifier { _, _ -> true }
+                .build()
+
+            val ws = client.newWebSocket(
+                okhttp3.Request.Builder().url("wss://127.0.0.1:$testPort/ws/control").build(),
+                object : okhttp3.WebSocketListener() {
+                    override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                        val hello = """{"v":1,"type":"hello","id":"1","ts":1,"payload":{"clientId":"c1","clientName":"WinTest","platform":"windows","appVersion":"1.0.0","connectMethod":"id","clientNonce":"${"11".repeat(32)}","purpose":"control"}}"""
+                        webSocket.send(hello)
+                    }
+                    override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                        if (text.contains("\"hello_ack\"")) {
+                            receivedHelloAck = true
+                            latch.countDown()
+                        }
+                    }
+                },
+            )
+
+            assertTrue("Harus menerima hello_ack lewat WSS", latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(receivedHelloAck)
+            assertEquals(identity.fingerprintSha256Hex, observedFp)
+            ws.close(1000, "done")
+            client.dispatcher.executorService.shutdown()
+        } finally {
+            server.stop()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `MoremtaStore initializes cleanly on fresh install without NPE`() {
+        val tempDir = Files.createTempDirectory("moremta_store_test").toFile()
+        try {
+            val store = com.moremta.app.data.MoremtaStore(tempDir)
+            assertEquals(9, store.state.value.deviceId9.length)
+            val newId = store.regenerateDeviceId9()
+            assertEquals(newId, store.state.value.deviceId9)
+            assertTrue(File(tempDir, "moremta_state.json").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `binary file chunk codec and FileTransferManager SHA256 verification and resume work`() {
         val tempDir = Files.createTempDirectory("moremta_ft_test").toFile()
         try {

@@ -1,0 +1,513 @@
+package com.moremta.app.capture
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.media.projection.MediaProjection
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.util.DisplayMetrics
+import android.util.Log
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
+import com.moremta.app.data.ConnectionHistoryEntry
+import com.moremta.app.data.MoremtaStore
+import com.moremta.app.discovery.HostAdvertisementInfo
+import com.moremta.app.discovery.LanDiscoveryManager
+import com.moremta.app.input.MoremtaAccessibilityService
+import com.moremta.app.protocol.BinaryFrameCodec
+import com.moremta.app.protocol.HostStatePayload
+import com.moremta.app.protocol.InputGesturePayload
+import com.moremta.app.protocol.InputKeyPayload
+import com.moremta.app.protocol.InputTouchPayload
+import com.moremta.app.protocol.ProtocolConstants
+import com.moremta.app.security.SecurePasswordStore
+import com.moremta.app.security.TlsCertificateManager
+import com.moremta.app.server.HostServerCallbacks
+import com.moremta.app.server.HostWebSocketServer
+import com.moremta.app.server.PendingAuthPrompt
+import com.moremta.app.server.PendingFileOfferPrompt
+import com.moremta.app.transfer.FileTransferManager
+import com.moremta.app.util.NetworkUtils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Mengelola server WSS + LAN Discovery secara otomatis begitu aplikasi dibuka (mode Standby),
+ * sehingga laptop dapat langsung terhubung memakai ID 9 digit tanpa harus menekan "Mulai Bagikan Layar" dulu.
+ * MediaProjection ditempelkan secara otomatis tepat saat pengguna menekan "Terima".
+ */
+object HostSessionManager {
+    private const val TAG = "MoremtaSessionMgr"
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val frameCounter = AtomicLong(0L)
+    private val emergencySeq = AtomicInteger(0)
+
+    @Volatile private var appContext: Context? = null
+    @Volatile private var wsServer: HostWebSocketServer? = null
+    @Volatile private var discoveryManager: LanDiscoveryManager? = null
+    @Volatile private var fileTransferManager: FileTransferManager? = null
+    @Volatile private var mediaProjection: MediaProjection? = null
+    @Volatile private var encoder: ScreenCaptureEncoder? = null
+    @Volatile private var emergencyJob: Job? = null
+    @Volatile private var currentPreset: String = "balanced"
+    @Volatile private var currentRotation: Int = 0
+    @Volatile private var sessionConnectedAtMs: Long = 0L
+    @Volatile private var activePort: Int = ProtocolConstants.DEFAULT_PORT
+    @Volatile private var certFingerprint: String = ""
+
+    private var transferCollectJob: Job? = null
+
+    val isCaptureAttached: Boolean
+        get() = mediaProjection != null && encoder != null
+
+    @Synchronized
+    fun ensureStandbyListening(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (wsServer != null) {
+            HostRuntimeState.refreshLocalIp()
+            return
+        }
+
+        scope.launch {
+            try {
+                val store = MoremtaStore(ctx.filesDir)
+                val passwordStore = SecurePasswordStore(ctx.filesDir)
+                val settings = store.state.value.settings
+                val port = settings.tcpPort
+                activePort = port
+                currentPreset = settings.videoPreset
+                currentRotation = getDisplayRotationDegrees(ctx)
+
+                val tlsIdentity = TlsCertificateManager.getOrCreateIdentity(ctx.filesDir, settings.deviceName)
+                certFingerprint = tlsIdentity.fingerprintSha256Hex
+
+                val downloadsBase = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(ctx.filesDir, "downloads")
+                val downloadDir = File(downloadsBase, settings.downloadSubfolder.ifBlank { "Moremta" })
+                val transferMgr = FileTransferManager(downloadDir)
+                fileTransferManager = transferMgr
+
+                transferCollectJob?.cancel()
+                transferCollectJob = scope.launch {
+                    transferMgr.transfers.collect { list ->
+                        HostRuntimeState.update { it.copy(transfers = list) }
+                    }
+                }
+
+                val server = HostWebSocketServer(
+                    port = port,
+                    tlsIdentity = tlsIdentity,
+                    store = store,
+                    passwordStore = passwordStore,
+                    fileTransferManager = transferMgr,
+                    callbacks = object : HostServerCallbacks {
+                        override fun getVideoConfig(): EncodedVideoConfig? = encoder?.videoConfig
+                        override fun getCachedConfigPacket(): ByteArray? = encoder?.getCachedConfigPacket()
+                        override fun isAccessibilityActive(): Boolean = MoremtaAccessibilityService.isConnected.value
+                        override fun isCaptureActive(): Boolean = encoder != null || emergencyJob?.isActive == true
+                        override fun getCaptureMode(): String = when {
+                            encoder != null -> "mediaprojection"
+                            emergencyJob?.isActive == true -> "emergency_screenshot"
+                            else -> "stopped"
+                        }
+
+                        override fun onPendingAuthRequest(prompt: PendingAuthPrompt) {
+                            HostRuntimeState.update { it.copy(pendingAuth = prompt) }
+                        }
+
+                        override fun onAuthPromptDismissed() {
+                            HostRuntimeState.update { it.copy(pendingAuth = null) }
+                        }
+
+                        override fun onPendingFileOffer(prompt: PendingFileOfferPrompt) {
+                            HostRuntimeState.update { it.copy(pendingFileOffer = prompt) }
+                        }
+
+                        override fun onClientConnected(clientName: String, clientIp: String, clientId: String) {
+                            sessionConnectedAtMs = System.currentTimeMillis()
+                            encoder?.setPaused(false)
+                            encoder?.requestKeyFrame()
+                            discoveryManager?.updateAdvertisement(
+                                HostAdvertisementInfo(
+                                    id = store.state.value.deviceId9,
+                                    name = store.state.value.settings.deviceName,
+                                    port = port,
+                                    fpHint = certFingerprint,
+                                    busy = true,
+                                    ipConnectEnabled = store.state.value.settings.allowIpConnect,
+                                ),
+                            )
+                            HostRuntimeState.update {
+                                it.copy(
+                                    connectedClientName = clientName,
+                                    connectedClientIp = clientIp,
+                                    statusMessage = "Terhubung aman (WSS) dengan $clientName ($clientIp)",
+                                    errorMessage = null,
+                                )
+                            }
+                        }
+
+                        override fun onClientDisconnected(reason: String) {
+                            val durSec = if (sessionConnectedAtMs > 0L) (System.currentTimeMillis() - sessionConnectedAtMs) / 1000L else 0L
+                            val prevName = HostRuntimeState.state.value.connectedClientName
+                            val prevIp = HostRuntimeState.state.value.connectedClientIp
+                            if (prevName != null && prevIp != null) {
+                                store.addHistory(
+                                    ConnectionHistoryEntry(
+                                        remoteName = prevName,
+                                        remoteId = "",
+                                        remoteIp = prevIp,
+                                        port = port,
+                                        direction = "incoming",
+                                        durationSeconds = durSec,
+                                        status = reason,
+                                    ),
+                                )
+                            }
+                            sessionConnectedAtMs = 0L
+                            encoder?.setPaused(true)
+                            discoveryManager?.updateAdvertisement(
+                                HostAdvertisementInfo(
+                                    id = store.state.value.deviceId9,
+                                    name = store.state.value.settings.deviceName,
+                                    port = port,
+                                    fpHint = certFingerprint,
+                                    busy = false,
+                                    ipConnectEnabled = store.state.value.settings.allowIpConnect,
+                                ),
+                            )
+                            HostRuntimeState.update {
+                                it.copy(
+                                    connectedClientName = null,
+                                    connectedClientIp = null,
+                                    statusMessage = "Siap menerima koneksi via ID",
+                                )
+                            }
+                        }
+
+                        override fun onRequestKeyFrame() {
+                            encoder?.requestKeyFrame()
+                        }
+
+                        override fun onVideoPresetChanged(preset: String, targetFps: Int?) {
+                            currentPreset = preset
+                            restartEncoder(preset, targetFps)
+                        }
+
+                        override fun onVideoPauseChanged(paused: Boolean) {
+                            encoder?.setPaused(paused)
+                        }
+
+                        override fun onGestureInput(gesture: InputGesturePayload): Boolean {
+                            val service = MoremtaAccessibilityService.instance ?: return false
+                            return service.performGesture(gesture) { ok, summary ->
+                                HostRuntimeState.update {
+                                    it.copy(lastTapSummary = if (ok) summary else "Gesture dibatalkan")
+                                }
+                            }
+                        }
+
+                        override fun onTouchInput(touch: InputTouchPayload): Boolean {
+                            val service = MoremtaAccessibilityService.instance ?: return false
+                            return service.performTouch(touch) { ok, summary ->
+                                HostRuntimeState.update {
+                                    it.copy(lastTapSummary = if (ok) summary else "Sentuhan dibatalkan")
+                                }
+                            }
+                        }
+
+                        override fun onKeyInput(key: InputKeyPayload): Boolean {
+                            val service = MoremtaAccessibilityService.instance ?: return false
+                            return service.performKey(key)
+                        }
+
+                        override fun onClipboardReceived(text: String) {
+                            mainHandler.post {
+                                val cm = ctx.getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("Moremta", text))
+                                HostRuntimeState.update {
+                                    it.copy(lastClipboardNotice = "Clipboard diterima dari controller (${text.length} karakter)")
+                                }
+                            }
+                        }
+                    },
+                )
+
+                server.start()
+                wsServer = server
+
+                val discovery = LanDiscoveryManager(ctx, settings.udpDiscoveryPort)
+                discovery.startAdvertising(
+                    info = HostAdvertisementInfo(
+                        id = store.state.value.deviceId9,
+                        name = settings.deviceName,
+                        port = port,
+                        fpHint = certFingerprint,
+                        busy = false,
+                        ipConnectEnabled = settings.allowIpConnect,
+                    ),
+                    enableMdns = settings.enableMdns,
+                    enableUdp = settings.enableUdpFallback,
+                )
+                discoveryManager = discovery
+
+                val ip = NetworkUtils.getPrimaryLocalIpv4()
+                HostRuntimeState.update {
+                    it.copy(
+                        isStandbyOnline = true,
+                        localIp = ip,
+                        port = port,
+                        certFingerprint = certFingerprint,
+                        statusMessage = "Siap menerima koneksi — masukkan ID di laptop",
+                        errorMessage = null,
+                    )
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Gagal memulai Standby WSS", t)
+                HostRuntimeState.update {
+                    it.copy(
+                        isStandbyOnline = false,
+                        errorMessage = "Gagal memulai layanan standby: ${t.javaClass.simpleName}: ${t.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateAdvertisedId(context: Context, newId: String) {
+        val store = MoremtaStore(context.filesDir)
+        val settings = store.state.value.settings
+        discoveryManager?.updateAdvertisement(
+            HostAdvertisementInfo(
+                id = newId,
+                name = settings.deviceName,
+                port = activePort,
+                fpHint = certFingerprint,
+                busy = wsServer?.isBusy == true,
+                ipConnectEnabled = settings.allowIpConnect,
+            ),
+        )
+    }
+
+    fun attachMediaProjection(context: Context, projection: MediaProjection, onStoppedByOs: () -> Unit) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        detachMediaProjectionOnly()
+
+        projection.registerCallback(
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    Log.w(TAG, "MediaProjection berhenti oleh sistem/pengguna")
+                    detachMediaProjectionOnly()
+                    val store = MoremtaStore(ctx.filesDir)
+                    val allowEmergency = store.state.value.settings.enableEmergencyScreenshot &&
+                        MoremtaAccessibilityService.isConnected.value
+                    if (allowEmergency && wsServer?.isBusy == true) {
+                        startEmergencyScreenshotLoop()
+                        wsServer?.notifyHostState(
+                            HostStatePayload(
+                                screenLocked = true,
+                                captureActive = true,
+                                captureMode = "emergency_screenshot",
+                                accessibilityActive = true,
+                                viewOnly = store.state.value.settings.viewOnlyDefault,
+                                reason = "MEDIA_PROJECTION_STOPPED_USING_EMERGENCY",
+                            ),
+                        )
+                    } else {
+                        wsServer?.notifyHostState(
+                            HostStatePayload(
+                                screenLocked = true,
+                                captureActive = false,
+                                captureMode = "stopped",
+                                accessibilityActive = MoremtaAccessibilityService.isConnected.value,
+                                viewOnly = store.state.value.settings.viewOnlyDefault,
+                                reason = "MEDIA_PROJECTION_STOPPED",
+                            ),
+                        )
+                        onStoppedByOs()
+                    }
+                }
+            },
+            mainHandler,
+        )
+
+        mediaProjection = projection
+        currentRotation = getDisplayRotationDegrees(ctx)
+        frameCounter.set(0L)
+        startEncoder(ctx, projection, currentPreset, null)
+
+        // Jika ada auth yang menunggu izin layar, langsung setujui sekarang!
+        HostRuntimeState.respondAuth(true)
+
+        encoder?.videoConfig?.let { cfg ->
+            wsServer?.notifyVideoConfig(cfg)
+            wsServer?.notifyHostState(
+                HostStatePayload(
+                    screenLocked = false,
+                    captureActive = true,
+                    captureMode = "mediaprojection",
+                    accessibilityActive = MoremtaAccessibilityService.isConnected.value,
+                ),
+            )
+            HostRuntimeState.update {
+                it.copy(
+                    isRunning = true,
+                    videoResolution = "${cfg.width}x${cfg.height}",
+                    videoPreset = cfg.preset,
+                    captureMode = "mediaprojection",
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    fun onDisplayRotationChanged(context: Context) {
+        val newRot = getDisplayRotationDegrees(context)
+        if (newRot != currentRotation && mediaProjection != null && encoder != null) {
+            currentRotation = newRot
+            restartEncoder(currentPreset, null)
+        }
+    }
+
+    fun detachMediaProjectionOnly() {
+        emergencyJob?.cancel()
+        emergencyJob = null
+        runCatching { encoder?.stop() }
+        encoder = null
+        runCatching { mediaProjection?.stop() }
+        mediaProjection = null
+        HostRuntimeState.update {
+            it.copy(
+                isRunning = false,
+                captureMode = "stopped",
+                statusMessage = if (it.isStandbyOnline) "Siap menerima koneksi — masukkan ID di laptop" else "Host dihentikan",
+            )
+        }
+    }
+
+    fun sendClipboard(text: String) {
+        wsServer?.sendClipboardToController(text)
+        HostRuntimeState.update { it.copy(lastClipboardNotice = "Clipboard dikirim (${text.length} karakter)") }
+    }
+
+    fun sendFile(file: File, mimeType: String) {
+        wsServer?.sendFileToController(file, mimeType)
+    }
+
+    fun cancelTransfer(transferId: String) {
+        wsServer?.cancelActiveTransfer(transferId)
+    }
+
+    private fun startEncoder(ctx: Context, projection: MediaProjection, preset: String, targetFps: Int?) {
+        val (screenW, screenH, densityDpi) = getDisplayMetricsInfo(ctx)
+        val captureEncoder = ScreenCaptureEncoder(
+            mediaProjection = projection,
+            rawScreenWidth = screenW,
+            rawScreenHeight = screenH,
+            densityDpi = densityDpi,
+            rotation = currentRotation,
+            presetName = preset,
+            overrideFps = targetFps,
+            onEncodedPacket = { packet ->
+                val count = frameCounter.incrementAndGet()
+                wsServer?.enqueueVideoPacket(packet)
+                if (count == 1L || count % 30L == 0L) {
+                    HostRuntimeState.update { it.copy(framesSent = count) }
+                }
+            },
+            onEncoderError = { msg ->
+                HostRuntimeState.update { it.copy(errorMessage = msg) }
+            },
+        )
+        encoder = captureEncoder
+        captureEncoder.start()
+    }
+
+    private fun restartEncoder(preset: String, targetFps: Int?) {
+        val ctx = appContext ?: return
+        val proj = mediaProjection ?: return
+        runCatching { encoder?.stop() }
+        encoder = null
+        startEncoder(ctx, proj, preset, targetFps)
+        encoder?.videoConfig?.let { cfg ->
+            wsServer?.notifyVideoConfig(cfg)
+            HostRuntimeState.update {
+                it.copy(videoResolution = "${cfg.width}x${cfg.height}", videoPreset = cfg.preset)
+            }
+        }
+    }
+
+    private fun startEmergencyScreenshotLoop() {
+        emergencyJob?.cancel()
+        emergencyJob = scope.launch {
+            while (isActive && wsServer?.isBusy == true) {
+                val a11y = MoremtaAccessibilityService.instance ?: break
+                a11y.captureEmergencyScreenshotJpeg { jpeg ->
+                    if (jpeg != null) {
+                        val pkt = BinaryFrameCodec.encodeVideoFrame(
+                            flags = BinaryFrameCodec.FLAG_EMERGENCY_JPEG or BinaryFrameCodec.FLAG_KEYFRAME,
+                            seq = emergencySeq.getAndIncrement(),
+                            ptsUs = System.nanoTime() / 1000L,
+                            payload = jpeg,
+                        )
+                        wsServer?.enqueueVideoPacket(pkt)
+                    }
+                }
+                delay(1100L)
+            }
+        }
+    }
+
+    private fun getDisplayRotationDegrees(context: Context): Int {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val rot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        return when (rot) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+    }
+
+    private fun getDisplayMetricsInfo(context: Context): Triple<Int, Int, Int> {
+        val densityDpi = context.resources.displayMetrics.densityDpi.coerceAtLeast(160)
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val defaultDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (defaultDisplay != null) {
+            runCatching {
+                val displayCtx = context.createDisplayContext(defaultDisplay)
+                val wm = displayCtx.getSystemService(WindowManager::class.java)
+                if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val bounds = wm.maximumWindowMetrics.bounds
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        return Triple(bounds.width(), bounds.height(), densityDpi)
+                    }
+                }
+            }
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            defaultDisplay.getRealMetrics(metrics)
+            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                return Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi.coerceAtLeast(160))
+            }
+        }
+        val fb = context.resources.displayMetrics
+        return Triple(fb.widthPixels.coerceAtLeast(720), fb.heightPixels.coerceAtLeast(1280), densityDpi)
+    }
+}

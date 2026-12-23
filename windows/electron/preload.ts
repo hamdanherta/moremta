@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
 
   connect: (req: { ip: string; port: number; connectMethod: 'id' | 'ip' | 'qr'; targetId?: string | null; expectedQrFp?: string | null }) =>
     ipcRenderer.invoke('moremta:connect', req),
+  connectById: (rawId: string) => ipcRenderer.invoke('moremta:connect-by-id', rawId),
   connectQr: (qrUri: string) => ipcRenderer.invoke('moremta:connect-qr', qrUri),
   submitAuth: (payload: { mode: 'accept_reject' | 'password'; password: string | null; rememberDevice: boolean }) =>
     ipcRenderer.invoke('moremta:submit-auth', payload),

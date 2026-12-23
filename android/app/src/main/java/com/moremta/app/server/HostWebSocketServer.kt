@@ -42,29 +42,10 @@ import com.moremta.app.security.SecurePasswordStore
 import com.moremta.app.security.TlsIdentity
 import com.moremta.app.transfer.FileTransferManager
 import com.moremta.app.transfer.TransferStatus
-import io.ktor.server.application.install
-import io.ktor.server.engine.EmbeddedServer
-import io.ktor.server.engine.applicationEnvironment
-import io.ktor.server.engine.embeddedServer
-import io.ktor.server.engine.sslConnector
-import io.ktor.server.netty.Netty
-import io.ktor.server.netty.NettyApplicationEngine
-import io.ktor.server.plugins.origin
-import io.ktor.server.routing.routing
-import io.ktor.server.websocket.DefaultWebSocketServerSession
-import io.ktor.server.websocket.WebSockets
-import io.ktor.server.websocket.pingPeriod
-import io.ktor.server.websocket.timeout
-import io.ktor.server.websocket.webSocket
-import io.ktor.websocket.CloseReason
-import io.ktor.websocket.Frame
-import io.ktor.websocket.close
-import io.ktor.websocket.readBytes
-import io.ktor.websocket.readText
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -73,14 +54,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import org.java_websocket.WebSocket
+import org.java_websocket.handshake.ClientHandshake
+import org.java_websocket.server.DefaultSSLWebSocketServerFactory
+import org.java_websocket.server.WebSocketServer
 import java.io.File
 import java.io.FileInputStream
+import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.time.Duration.Companion.seconds
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 
 data class PendingAuthPrompt(
     val clientId: String,
@@ -120,9 +112,8 @@ interface HostServerCallbacks {
 }
 
 /**
- * Server WebSocket TLS (wss://) menggunakan Ktor Netty dengan dua endpoint terpisah:
- * - /ws/control : handshake, auth (SAS/PBKDF2+HMAC/Accept-Reject), video H.264, input, clipboard, ping/pong
- * - /ws/file    : transfer file dua arah tanpa menghambat streaming video (Zero HoL Blocking)
+ * Server WebSocket TLS (wss://) berbasis Java-WebSocket + SSLContext native Android (Conscrypt/TLS 1.3).
+ * Bebas masalah Netty ALPN/epoll di Android 10–16, mendukung /ws/control & /ws/file di satu port TCP.
  */
 class HostWebSocketServer(
     private val port: Int = ProtocolConstants.DEFAULT_PORT,
@@ -132,11 +123,30 @@ class HostWebSocketServer(
     private val fileTransferManager: FileTransferManager,
     private val callbacks: HostServerCallbacks,
 ) {
+    private data class ControlSessionState(
+        var authenticated: Boolean = false,
+        var hello: HelloPayload? = null,
+        var serverNonce: String = "",
+        var sasCode: String = "",
+        var isTrustedClient: Boolean = false,
+        var senderJob: Job? = null,
+    )
+
+    private data class FileSessionState(
+        var authorizedClientId: String? = null,
+        var clientName: String = "Controller",
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>? = null
-    private val activeControlSession = AtomicReference<DefaultWebSocketServerSession?>(null)
-    private val activeFileSession = AtomicReference<DefaultWebSocketServerSession?>(null)
-    private val validFileTokens = ConcurrentHashMap<String, String>() // token -> clientId
+    private var server: InternalWssServer? = null
+    private val activeControlConn = AtomicReference<WebSocket?>(null)
+    private val activeFileConn = AtomicReference<WebSocket?>(null)
+    private val controlStates = ConcurrentHashMap<WebSocket, ControlSessionState>()
+    private val fileStates = ConcurrentHashMap<WebSocket, FileSessionState>()
+    private val connPaths = ConcurrentHashMap<WebSocket, String>()
+    private val validFileTokens = ConcurrentHashMap<String, String>()
+    private val outgoingPendingFiles = ConcurrentHashMap<String, Triple<File, String, String>>()
+    private val cancelledTransfers = ConcurrentHashMap.newKeySet<String>()
     private val rateLimiter = AuthRateLimiter()
 
     private val outboundVideoQueue = Channel<ByteArray>(
@@ -145,100 +155,74 @@ class HostWebSocketServer(
     )
 
     val isBusy: Boolean
-        get() = activeControlSession.get() != null
+        get() = activeControlConn.get() != null
 
     fun start() {
         if (server != null) return
-        val embedded = embeddedServer(
-            Netty,
-            environment = applicationEnvironment {},
-            configure = {
-                sslConnector(
-                    keyStore = tlsIdentity.keyStore,
-                    keyAlias = tlsIdentity.keyAlias,
-                    keyStorePassword = { tlsIdentity.password },
-                    privateKeyPassword = { tlsIdentity.password },
-                ) {
-                    host = "0.0.0.0"
-                    this.port = this@HostWebSocketServer.port
-                }
-            },
-        ) {
-            install(WebSockets) {
-                pingPeriod = 15.seconds
-                timeout = 30.seconds
-                maxFrameSize = 4 * 1024 * 1024
-                masking = false
-            }
+        val sslContext = buildSslContext(tlsIdentity)
+        val startedLatch = CountDownLatch(1)
+        val startError = AtomicReference<Exception?>(null)
 
-            routing {
-                webSocket(ProtocolConstants.WS_CONTROL_PATH) {
-                    handleControlSession(this)
-                }
-                webSocket(ProtocolConstants.WS_FILE_PATH) {
-                    handleFileSession(this)
-                }
-            }
+        val internal = InternalWssServer(
+            address = InetSocketAddress("0.0.0.0", port),
+            onStarted = { startedLatch.countDown() },
+            onStartError = { ex ->
+                startError.compareAndSet(null, ex)
+                startedLatch.countDown()
+            },
+        )
+        internal.isReuseAddr = true
+        internal.connectionLostTimeout = 30
+        internal.setWebSocketFactory(DefaultSSLWebSocketServerFactory(sslContext))
+        internal.start()
+
+        startedLatch.await(5, TimeUnit.SECONDS)
+        startError.get()?.let { ex ->
+            runCatching { internal.stop(500) }
+            throw ex
         }
-        embedded.start(wait = false)
-        server = embedded
+
+        server = internal
         store.appendLog("Server WSS aktif di port $port (fp=${tlsIdentity.fingerprintSha256Hex.take(16)}...)")
-        Log.i(TAG, "HostWebSocketServer (WSS) berjalan di port $port")
+        Log.i(TAG, "HostWebSocketServer (WSS/Java-WebSocket) berjalan di port $port")
     }
 
     fun enqueueVideoPacket(packet: ByteArray) {
-        if (activeControlSession.get() == null) return
+        if (activeControlConn.get() == null) return
         outboundVideoQueue.trySend(packet)
     }
 
     fun notifyVideoConfig(cfg: EncodedVideoConfig) {
-        val session = activeControlSession.get() ?: return
-        scope.launch {
-            runCatching {
-                sendEnvelope(
-                    session,
-                    "video_config",
-                    ProtocolJson.encodeToJsonElement(
-                        VideoConfigPayload(
-                            width = cfg.width,
-                            height = cfg.height,
-                            rotation = cfg.rotation,
-                            fps = cfg.fps,
-                            bitrateBps = cfg.bitrateBps,
-                            preset = cfg.preset,
-                        ),
-                    ),
-                )
-            }
-        }
+        val conn = activeControlConn.get() ?: return
+        sendEnvelope(
+            conn,
+            "video_config",
+            ProtocolJson.encodeToJsonElement(
+                VideoConfigPayload(
+                    width = cfg.width,
+                    height = cfg.height,
+                    rotation = cfg.rotation,
+                    fps = cfg.fps,
+                    bitrateBps = cfg.bitrateBps,
+                    preset = cfg.preset,
+                ),
+            ),
+        )
     }
 
     fun notifyHostState(state: HostStatePayload) {
-        val session = activeControlSession.get() ?: return
-        scope.launch {
-            runCatching {
-                sendEnvelope(session, "host_state", ProtocolJson.encodeToJsonElement(state))
-            }
-        }
+        val conn = activeControlConn.get() ?: return
+        sendEnvelope(conn, "host_state", ProtocolJson.encodeToJsonElement(state))
     }
 
     fun sendClipboardToController(text: String) {
-        val session = activeControlSession.get() ?: return
-        val bytes = text.toByteArray(Charsets.UTF_8)
-        if (bytes.size > ProtocolConstants.MAX_CLIPBOARD_BYTES) return
-        scope.launch {
-            runCatching {
-                sendEnvelope(
-                    session,
-                    "clipboard_sync",
-                    ProtocolJson.encodeToJsonElement(ClipboardSyncPayload(text = text)),
-                )
-            }
-        }
+        val conn = activeControlConn.get() ?: return
+        if (text.toByteArray(Charsets.UTF_8).size > ProtocolConstants.MAX_CLIPBOARD_BYTES) return
+        sendEnvelope(conn, "clipboard_sync", ProtocolJson.encodeToJsonElement(ClipboardSyncPayload(text = text)))
     }
 
     fun sendFileToController(file: File, mimeType: String = "application/octet-stream") {
-        val session = activeFileSession.get() ?: return
+        val conn = activeFileConn.get() ?: return
         scope.launch {
             val transferId = UUID.randomUUID()
             val sha = FileTransferManager.computeFileSha256(file)
@@ -253,7 +237,7 @@ class HostWebSocketServer(
                 status = TransferStatus.OFFERED,
             )
             sendEnvelope(
-                session,
+                conn,
                 "file_offer",
                 ProtocolJson.encodeToJsonElement(
                     FileOfferPayload(
@@ -270,666 +254,503 @@ class HostWebSocketServer(
         }
     }
 
-    private val outgoingPendingFiles = ConcurrentHashMap<String, Triple<File, String, String>>()
-    private val cancelledTransfers = ConcurrentHashMap.newKeySet<String>()
-
     fun cancelActiveTransfer(transferId: String) {
         cancelledTransfers.add(transferId)
         fileTransferManager.cancelTransfer(transferId)
-        val session = activeFileSession.get() ?: return
-        scope.launch {
-            runCatching {
-                sendEnvelope(
-                    session,
-                    "file_cancel",
-                    ProtocolJson.encodeToJsonElement(FileCancelPayload(transferId = transferId)),
-                )
-            }
-        }
+        val conn = activeFileConn.get() ?: return
+        sendEnvelope(conn, "file_cancel", ProtocolJson.encodeToJsonElement(FileCancelPayload(transferId = transferId)))
     }
 
     fun stop() {
-        val current = activeControlSession.getAndSet(null)
-        val currentFile = activeFileSession.getAndSet(null)
-        scope.launch {
-            if (current != null) {
-                runCatching {
-                    sendEnvelope(
-                        current,
-                        "disconnect",
-                        ProtocolJson.encodeToJsonElement(DisconnectPayload(reason = "HOST_STOPPED")),
-                    )
-                    current.close(CloseReason(CloseReason.Codes.NORMAL, "Host stopped"))
-                }
-            }
-            if (currentFile != null) {
-                runCatching {
-                    currentFile.close(CloseReason(CloseReason.Codes.NORMAL, "Host stopped"))
-                }
+        val current = activeControlConn.getAndSet(null)
+        val currentFile = activeFileConn.getAndSet(null)
+        if (current != null && current.isOpen) {
+            runCatching {
+                sendEnvelope(current, "disconnect", ProtocolJson.encodeToJsonElement(DisconnectPayload("HOST_STOPPED")))
+                current.close(1000, "Host stopped")
             }
         }
-        runCatching { server?.stop(300, 1000) }
+        if (currentFile != null && currentFile.isOpen) {
+            runCatching { currentFile.close(1000, "Host stopped") }
+        }
+        runCatching { server?.stop(1000) }
         server = null
         scope.cancel()
         Log.i(TAG, "HostWebSocketServer dihentikan")
     }
 
-    private suspend fun handleControlSession(session: DefaultWebSocketServerSession) {
-        val remoteIp = session.call.request.origin.remoteAddress
-        if (!activeControlSession.compareAndSet(null, session)) {
+    private inner class InternalWssServer(
+        address: InetSocketAddress,
+        private val onStarted: () -> Unit,
+        private val onStartError: (Exception) -> Unit,
+    ) : WebSocketServer(address) {
+
+        override fun onStart() {
+            onStarted()
+        }
+
+        override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
+            val path = handshake.resourceDescriptor.substringBefore('?')
+            connPaths[conn] = path
+            if (path == ProtocolConstants.WS_FILE_PATH) {
+                activeFileConn.set(conn)
+                fileStates[conn] = FileSessionState()
+                return
+            }
+
+            // Default: /ws/control
+            if (!activeControlConn.compareAndSet(null, conn)) {
+                sendError(conn, ErrorCodes.HOST_BUSY, "Perangkat sedang dipakai oleh controller lain.", recoverable = false)
+                conn.close(1013, "Host busy")
+                return
+            }
+            while (outboundVideoQueue.tryReceive().isSuccess) {
+                // drain stale frames
+            }
+            controlStates[conn] = ControlSessionState()
+        }
+
+        override fun onMessage(conn: WebSocket, message: String) {
+            val path = connPaths[conn]
+            scope.launch {
+                if (path == ProtocolConstants.WS_FILE_PATH) {
+                    handleFileText(conn, message)
+                } else {
+                    handleControlText(conn, message)
+                }
+            }
+        }
+
+        override fun onMessage(conn: WebSocket, bytes: ByteBuffer) {
+            val path = connPaths[conn]
+            if (path != ProtocolConstants.WS_FILE_PATH) return
+            val st = fileStates[conn] ?: return
+            if (st.authorizedClientId == null) return
+
+            val raw = ByteArray(bytes.remaining()).also { bytes.get(it) }
+            if (raw.isEmpty() || raw[0] != BinaryFrameCodec.TYPE_FILE_CHUNK) return
+            val chunk = runCatching { BinaryFrameCodec.decodeFileChunk(raw) }.getOrNull() ?: return
+            val received = fileTransferManager.handleIncomingChunk(chunk)
+            if (received != null && received % (512 * 1024L) < chunk.payload.size) {
+                sendEnvelope(
+                    conn,
+                    "file_progress",
+                    ProtocolJson.encodeToJsonElement(
+                        FileProgressPayload(transferId = chunk.transferId.toString(), bytesReceived = received),
+                    ),
+                )
+            }
+        }
+
+        override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
+            val path = connPaths.remove(conn)
+            if (path == ProtocolConstants.WS_FILE_PATH) {
+                fileStates.remove(conn)
+                activeFileConn.compareAndSet(conn, null)
+                return
+            }
+            val st = controlStates.remove(conn)
+            st?.senderJob?.cancel()
+            callbacks.onAuthPromptDismissed()
+            activeControlConn.compareAndSet(conn, null)
+            if (st?.authenticated == true) {
+                callbacks.onClientDisconnected(reason.ifBlank { "CLOSED" })
+            }
+        }
+
+        override fun onError(conn: WebSocket?, ex: Exception) {
+            Log.w(TAG, "WSS server error: ${ex.message}")
+            if (conn == null) {
+                onStartError(ex)
+            }
+        }
+    }
+
+    private suspend fun handleControlText(conn: WebSocket, text: String) {
+        val st = controlStates[conn] ?: return
+        val remoteIp = conn.remoteSocketAddress?.address?.hostAddress ?: "unknown"
+        val envelope = runCatching { ProtocolJson.decodeFromString<MessageEnvelope>(text) }.getOrNull()
+        if (envelope == null) {
+            sendError(conn, ErrorCodes.INTERNAL, "Format pesan JSON tidak valid.", recoverable = true)
+            return
+        }
+        if (!isProtocolVersionCompatible(envelope.v)) {
             sendError(
-                session = session,
-                code = ErrorCodes.HOST_BUSY,
-                message = "Perangkat sedang dipakai oleh controller lain.",
+                conn,
+                ErrorCodes.PROTOCOL_VERSION_MISMATCH,
+                "Versi aplikasi tidak cocok. Silakan perbarui aplikasi Moremta di kedua perangkat.",
                 recoverable = false,
             )
-            session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "Host busy"))
+            conn.close(1002, "Version mismatch")
             return
         }
 
-        while (outboundVideoQueue.tryReceive().isSuccess) {
-            // drain stale frames
-        }
+        when (envelope.type) {
+            "hello" -> {
+                val hello = runCatching { ProtocolJson.decodeFromJsonElement<HelloPayload>(envelope.payload) }.getOrNull()
+                if (hello == null) {
+                    sendError(conn, ErrorCodes.INTERNAL, "Payload hello tidak valid.", recoverable = false)
+                    return
+                }
+                val persisted = store.state.value
+                if (hello.connectMethod == "ip" && !persisted.settings.allowIpConnect) {
+                    sendError(conn, ErrorCodes.IP_CONNECT_DISABLED, "Sambung lewat IP dinonaktifkan oleh pemilik HP.", recoverable = false)
+                    conn.close(1008, "IP connect disabled")
+                    return
+                }
+                st.hello = hello
+                st.serverNonce = CryptoUtils.generateRandomHex(32)
+                val cNonce = hello.clientNonce.ifBlank { CryptoUtils.generateRandomHex(32) }
+                st.sasCode = CryptoUtils.computeSasCode(tlsIdentity.fingerprintSha256Hex, cNonce, st.serverNonce)
+                st.isTrustedClient = store.isClientTrusted(hello.clientId)
 
-        var authenticated = false
-        var helloPayload: HelloPayload? = null
-        var serverNonce = ""
-        var sasCode = ""
-        var isTrustedClient = false
-        var disconnectReason = "CLOSED"
-        var senderJob: kotlinx.coroutines.Job? = null
-
-        try {
-            for (frame in session.incoming) {
-                if (frame !is Frame.Text) continue
-                val envelope = runCatching {
-                    ProtocolJson.decodeFromString<MessageEnvelope>(frame.readText())
-                }.getOrNull()
-
-                if (envelope == null) {
-                    sendError(session, ErrorCodes.INTERNAL, "Format pesan JSON tidak valid.", recoverable = true)
-                    continue
+                val pwdRecord = if (persisted.settings.passwordEnabled) passwordStore.loadRecord() else null
+                val modes = buildList {
+                    if (persisted.settings.requireAcceptReject || pwdRecord == null) add("accept_reject")
+                    if (pwdRecord != null) add("password")
                 }
 
-                if (!isProtocolVersionCompatible(envelope.v)) {
+                sendEnvelope(
+                    conn,
+                    "hello_ack",
+                    ProtocolJson.encodeToJsonElement(
+                        HelloAckPayload(
+                            hostUuid = persisted.hostUuid,
+                            hostId = persisted.deviceId9,
+                            hostName = persisted.settings.deviceName,
+                            appVersion = BuildConfig.VERSION_NAME,
+                            serverNonce = st.serverNonce,
+                            certFingerprint = tlsIdentity.fingerprintSha256Hex,
+                            isTrustedClient = st.isTrustedClient,
+                            requireSasVerification = !st.isTrustedClient,
+                            viewOnly = persisted.settings.viewOnlyDefault,
+                            supportedAuthModes = modes,
+                        ),
+                    ),
+                    id = envelope.id,
+                )
+
+                sendEnvelope(
+                    conn,
+                    "auth_challenge",
+                    ProtocolJson.encodeToJsonElement(
+                        AuthChallengePayload(
+                            modes = modes,
+                            passwordSalt = pwdRecord?.saltHex,
+                            pbkdf2Iterations = pwdRecord?.iterations ?: ProtocolConstants.PBKDF2_ITERATIONS,
+                            acceptTimeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
+                        ),
+                    ),
+                )
+            }
+
+            "auth_request" -> {
+                val hello = st.hello ?: return
+                val req = runCatching { ProtocolJson.decodeFromJsonElement<AuthRequestPayload>(envelope.payload) }.getOrNull() ?: return
+
+                val retryAfter = rateLimiter.checkRetryAfterSeconds(hello.clientId, remoteIp)
+                if (retryAfter > 0) {
+                    sendEnvelope(conn, "auth_reject", ProtocolJson.encodeToJsonElement(AuthRejectPayload("RATE_LIMITED", retryAfter)), id = envelope.id)
+                    sendError(conn, ErrorCodes.RATE_LIMITED, "Terlalu banyak percobaan gagal. Coba lagi dalam $retryAfter detik.", recoverable = false, retryAfterSeconds = retryAfter)
+                    conn.close(1008, "Rate limited")
+                    return
+                }
+
+                val authOk: Boolean
+                var rejectReason = "USER_REJECTED"
+
+                if (req.mode == "password") {
+                    val ok = passwordStore.verifyProof(
+                        proofHex = req.passwordProof.orEmpty(),
+                        serverNonceHex = st.serverNonce,
+                        clientNonceHex = hello.clientNonce,
+                        certFingerprintHex = tlsIdentity.fingerprintSha256Hex,
+                    )
+                    if (ok) {
+                        rateLimiter.recordSuccess(hello.clientId, remoteIp)
+                        authOk = true
+                    } else {
+                        val lockedSec = rateLimiter.recordFailure(hello.clientId, remoteIp)
+                        rejectReason = if (lockedSec > 0) "RATE_LIMITED" else "INVALID_PASSWORD"
+                        sendEnvelope(conn, "auth_reject", ProtocolJson.encodeToJsonElement(AuthRejectPayload(rejectReason, lockedSec)), id = envelope.id)
+                        sendError(
+                            conn,
+                            if (lockedSec > 0) ErrorCodes.RATE_LIMITED else ErrorCodes.AUTH_FAILED,
+                            if (lockedSec > 0) "Password salah terlalu banyak kali. Diblokir $lockedSec detik." else "Password salah.",
+                            recoverable = lockedSec == 0,
+                            retryAfterSeconds = lockedSec.takeIf { it > 0 },
+                        )
+                        return
+                    }
+                } else {
+                    val deferred = CompletableDeferred<Boolean>()
+                    callbacks.onPendingAuthRequest(
+                        PendingAuthPrompt(
+                            clientId = hello.clientId,
+                            clientName = hello.clientName.ifBlank { "Controller" },
+                            clientIp = remoteIp,
+                            platform = hello.platform,
+                            sasCode = st.sasCode,
+                            requireSas = !st.isTrustedClient,
+                            timeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
+                            decision = deferred,
+                        ),
+                    )
+                    val decision = withTimeoutOrNull(ProtocolConstants.ACCEPT_TIMEOUT_SECONDS * 1000L) {
+                        deferred.await()
+                    }
+                    callbacks.onAuthPromptDismissed()
+                    if (decision == true) {
+                        authOk = true
+                    } else {
+                        authOk = false
+                        rejectReason = if (decision == null) "TIMEOUT" else "USER_REJECTED"
+                    }
+                }
+
+                if (!authOk) {
+                    sendEnvelope(conn, "auth_reject", ProtocolJson.encodeToJsonElement(AuthRejectPayload(rejectReason)), id = envelope.id)
                     sendError(
-                        session = session,
-                        code = ErrorCodes.PROTOCOL_VERSION_MISMATCH,
-                        message = "Versi aplikasi tidak cocok. Silakan perbarui aplikasi Moremta di kedua perangkat.",
+                        conn,
+                        if (rejectReason == "TIMEOUT") ErrorCodes.AUTH_TIMEOUT else ErrorCodes.AUTH_REJECTED,
+                        if (rejectReason == "TIMEOUT") "Permintaan koneksi habis waktu (30 detik)." else "Permintaan koneksi ditolak oleh pemilik HP.",
                         recoverable = false,
                     )
-                    disconnectReason = "VERSION_MISMATCH"
-                    session.close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "Version mismatch"))
-                    break
+                    conn.close(1000, rejectReason)
+                    return
                 }
 
-                when (envelope.type) {
-                    "hello" -> {
-                        val hello = runCatching {
-                            ProtocolJson.decodeFromJsonElement<HelloPayload>(envelope.payload)
-                        }.getOrNull()
-                        if (hello == null) {
-                            sendError(session, ErrorCodes.INTERNAL, "Payload hello tidak valid.", recoverable = false)
-                            break
-                        }
+                st.authenticated = true
+                if (req.rememberDevice) {
+                    store.trustClient(
+                        TrustedClient(
+                            clientId = hello.clientId,
+                            clientName = hello.clientName.ifBlank { "Controller" },
+                            platform = hello.platform,
+                        ),
+                    )
+                }
+                val sessionId = UUID.randomUUID().toString()
+                val fileToken = CryptoUtils.generateRandomHex(32)
+                validFileTokens[fileToken] = hello.clientId
+                val viewOnly = store.state.value.settings.viewOnlyDefault
 
-                        val persisted = store.state.value
-                        if (hello.connectMethod == "ip" && !persisted.settings.allowIpConnect) {
-                            sendError(
-                                session = session,
-                                code = ErrorCodes.IP_CONNECT_DISABLED,
-                                message = "Sambung lewat IP dinonaktifkan oleh pemilik HP.",
-                                recoverable = false,
-                            )
-                            session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "IP connect disabled"))
-                            break
-                        }
-
-                        helloPayload = hello
-                        serverNonce = CryptoUtils.generateRandomHex(32)
-                        val clientNonce = hello.clientNonce.ifBlank { CryptoUtils.generateRandomHex(32) }
-                        sasCode = CryptoUtils.computeSasCode(
-                            certFingerprintHex = tlsIdentity.fingerprintSha256Hex,
-                            clientNonceHex = clientNonce,
-                            serverNonceHex = serverNonce,
-                        )
-                        isTrustedClient = store.isClientTrusted(hello.clientId)
-
-                        val pwdRecord = if (persisted.settings.passwordEnabled) passwordStore.loadRecord() else null
-                        val modes = buildList {
-                            if (persisted.settings.requireAcceptReject || pwdRecord == null) add("accept_reject")
-                            if (pwdRecord != null) add("password")
-                        }
-
-                        sendEnvelope(
-                            session = session,
-                            type = "hello_ack",
-                            id = envelope.id,
-                            payload = ProtocolJson.encodeToJsonElement(
-                                HelloAckPayload(
-                                    hostUuid = persisted.hostUuid,
-                                    hostId = persisted.deviceId9,
-                                    hostName = persisted.settings.deviceName,
-                                    appVersion = BuildConfig.VERSION_NAME,
-                                    serverNonce = serverNonce,
-                                    certFingerprint = tlsIdentity.fingerprintSha256Hex,
-                                    isTrustedClient = isTrustedClient,
-                                    requireSasVerification = !isTrustedClient,
-                                    viewOnly = persisted.settings.viewOnlyDefault,
-                                    supportedAuthModes = modes,
-                                ),
+                sendEnvelope(
+                    conn,
+                    "auth_accept",
+                    ProtocolJson.encodeToJsonElement(
+                        AuthAcceptPayload(
+                            sessionId = sessionId,
+                            fileTransferToken = fileToken,
+                            viewOnly = viewOnly,
+                            trusted = st.isTrustedClient || req.rememberDevice,
+                            capabilities = CapabilitiesPayload(
+                                touch = callbacks.isAccessibilityActive() && !viewOnly,
+                                keyboard = callbacks.isAccessibilityActive() && !viewOnly,
+                                clipboard = true,
+                                fileTransfer = true,
+                                emergencyScreenshot = store.state.value.settings.enableEmergencyScreenshot,
                             ),
-                        )
+                        ),
+                    ),
+                    id = envelope.id,
+                )
 
-                        sendEnvelope(
-                            session = session,
-                            type = "auth_challenge",
-                            payload = ProtocolJson.encodeToJsonElement(
-                                AuthChallengePayload(
-                                    modes = modes,
-                                    passwordSalt = pwdRecord?.saltHex,
-                                    pbkdf2Iterations = pwdRecord?.iterations ?: ProtocolConstants.PBKDF2_ITERATIONS,
-                                    acceptTimeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
-                                ),
+                callbacks.getVideoConfig()?.let { cfg ->
+                    sendEnvelope(
+                        conn,
+                        "video_config",
+                        ProtocolJson.encodeToJsonElement(
+                            VideoConfigPayload(
+                                width = cfg.width,
+                                height = cfg.height,
+                                rotation = cfg.rotation,
+                                fps = cfg.fps,
+                                bitrateBps = cfg.bitrateBps,
+                                preset = cfg.preset,
                             ),
-                        )
+                        ),
+                    )
+                }
+
+                sendEnvelope(
+                    conn,
+                    "host_state",
+                    ProtocolJson.encodeToJsonElement(
+                        HostStatePayload(
+                            screenLocked = false,
+                            captureActive = callbacks.isCaptureActive(),
+                            captureMode = callbacks.getCaptureMode(),
+                            accessibilityActive = callbacks.isAccessibilityActive(),
+                            viewOnly = viewOnly,
+                        ),
+                    ),
+                )
+
+                callbacks.onClientConnected(hello.clientName.ifBlank { "Controller" }, remoteIp, hello.clientId)
+
+                callbacks.getCachedConfigPacket()?.let { configPacket ->
+                    if (conn.isOpen) runCatching { conn.send(configPacket) }
+                }
+
+                st.senderJob = scope.launch {
+                    for (packet in outboundVideoQueue) {
+                        if (!conn.isOpen) break
+                        runCatching { conn.send(packet) }
                     }
+                }
 
-                    "auth_request" -> {
-                        val hello = helloPayload ?: continue
-                        val req = runCatching {
-                            ProtocolJson.decodeFromJsonElement<AuthRequestPayload>(envelope.payload)
-                        }.getOrNull() ?: continue
-
-                        val retryAfter = rateLimiter.checkRetryAfterSeconds(hello.clientId, remoteIp)
-                        if (retryAfter > 0) {
-                            sendEnvelope(
-                                session = session,
-                                type = "auth_reject",
-                                id = envelope.id,
-                                payload = ProtocolJson.encodeToJsonElement(
-                                    AuthRejectPayload(reason = "RATE_LIMITED", retryAfterSeconds = retryAfter),
-                                ),
-                            )
-                            sendError(
-                                session = session,
-                                code = ErrorCodes.RATE_LIMITED,
-                                message = "Terlalu banyak percobaan gagal. Coba lagi dalam $retryAfter detik.",
-                                recoverable = false,
-                                retryAfterSeconds = retryAfter,
-                            )
-                            session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Rate limited"))
-                            break
-                        }
-
-                        val authOk: Boolean
-                        var rejectReason = "USER_REJECTED"
-
-                        if (req.mode == "password") {
-                            val proof = req.passwordProof.orEmpty()
-                            val ok = passwordStore.verifyProof(
-                                proofHex = proof,
-                                serverNonceHex = serverNonce,
-                                clientNonceHex = hello.clientNonce,
-                                certFingerprintHex = tlsIdentity.fingerprintSha256Hex,
-                            )
-                            if (ok) {
-                                rateLimiter.recordSuccess(hello.clientId, remoteIp)
-                                authOk = true
-                            } else {
-                                val lockedSec = rateLimiter.recordFailure(hello.clientId, remoteIp)
-                                rejectReason = if (lockedSec > 0) "RATE_LIMITED" else "INVALID_PASSWORD"
-                                sendEnvelope(
-                                    session = session,
-                                    type = "auth_reject",
-                                    id = envelope.id,
-                                    payload = ProtocolJson.encodeToJsonElement(
-                                        AuthRejectPayload(reason = rejectReason, retryAfterSeconds = lockedSec),
-                                    ),
-                                )
-                                sendError(
-                                    session = session,
-                                    code = if (lockedSec > 0) ErrorCodes.RATE_LIMITED else ErrorCodes.AUTH_FAILED,
-                                    message = if (lockedSec > 0) {
-                                        "Password salah terlalu banyak kali. Diblokir $lockedSec detik."
-                                    } else {
-                                        "Password salah."
-                                    },
-                                    recoverable = lockedSec == 0,
-                                    retryAfterSeconds = lockedSec.takeIf { it > 0 },
-                                )
-                                continue
-                            }
-                        } else {
-                            // Mode accept_reject: tampilkan popup Terima/Tolak dengan countdown 30 detik
-                            val deferred = CompletableDeferred<Boolean>()
-                            callbacks.onPendingAuthRequest(
-                                PendingAuthPrompt(
-                                    clientId = hello.clientId,
-                                    clientName = hello.clientName.ifBlank { "Controller" },
-                                    clientIp = remoteIp,
-                                    platform = hello.platform,
-                                    sasCode = sasCode,
-                                    requireSas = !isTrustedClient,
-                                    timeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
-                                    decision = deferred,
-                                ),
-                            )
-                            val decision = withTimeoutOrNull(ProtocolConstants.ACCEPT_TIMEOUT_SECONDS * 1000L) {
-                                deferred.await()
-                            }
-                            callbacks.onAuthPromptDismissed()
-                            if (decision == true) {
-                                authOk = true
-                            } else {
-                                authOk = false
-                                rejectReason = if (decision == null) "TIMEOUT" else "USER_REJECTED"
-                            }
-                        }
-
-                        if (!authOk) {
-                            sendEnvelope(
-                                session = session,
-                                type = "auth_reject",
-                                id = envelope.id,
-                                payload = ProtocolJson.encodeToJsonElement(
-                                    AuthRejectPayload(reason = rejectReason),
-                                ),
-                            )
-                            sendError(
-                                session = session,
-                                code = if (rejectReason == "TIMEOUT") ErrorCodes.AUTH_TIMEOUT else ErrorCodes.AUTH_REJECTED,
-                                message = if (rejectReason == "TIMEOUT") {
-                                    "Permintaan koneksi habis waktu (30 detik)."
-                                } else {
-                                    "Permintaan koneksi ditolak oleh pemilik HP."
-                                },
-                                recoverable = false,
-                            )
-                            session.close(CloseReason(CloseReason.Codes.NORMAL, rejectReason))
-                            break
-                        }
-
-                        // Autentikasi berhasil!
-                        authenticated = true
-                        if (req.rememberDevice) {
-                            store.trustClient(
-                                TrustedClient(
-                                    clientId = hello.clientId,
-                                    clientName = hello.clientName.ifBlank { "Controller" },
-                                    platform = hello.platform,
-                                ),
-                            )
-                        }
-                        val sessionId = UUID.randomUUID().toString()
-                        val fileToken = CryptoUtils.generateRandomHex(32)
-                        validFileTokens[fileToken] = hello.clientId
-                        val viewOnly = store.state.value.settings.viewOnlyDefault
-
-                        sendEnvelope(
-                            session = session,
-                            type = "auth_accept",
-                            id = envelope.id,
-                            payload = ProtocolJson.encodeToJsonElement(
-                                AuthAcceptPayload(
-                                    sessionId = sessionId,
-                                    fileTransferToken = fileToken,
-                                    viewOnly = viewOnly,
-                                    trusted = isTrustedClient || req.rememberDevice,
-                                    capabilities = CapabilitiesPayload(
-                                        touch = callbacks.isAccessibilityActive() && !viewOnly,
-                                        keyboard = callbacks.isAccessibilityActive() && !viewOnly,
-                                        clipboard = true,
-                                        fileTransfer = true,
-                                        emergencyScreenshot = store.state.value.settings.enableEmergencyScreenshot,
-                                    ),
-                                ),
-                            ),
-                        )
-
-                        callbacks.getVideoConfig()?.let { cfg ->
-                            sendEnvelope(
-                                session = session,
-                                type = "video_config",
-                                payload = ProtocolJson.encodeToJsonElement(
-                                    VideoConfigPayload(
-                                        width = cfg.width,
-                                        height = cfg.height,
-                                        rotation = cfg.rotation,
-                                        fps = cfg.fps,
-                                        bitrateBps = cfg.bitrateBps,
-                                        preset = cfg.preset,
-                                    ),
-                                ),
-                            )
-                        }
-
-                        sendEnvelope(
-                            session = session,
-                            type = "host_state",
-                            payload = ProtocolJson.encodeToJsonElement(
-                                HostStatePayload(
-                                    screenLocked = false,
-                                    captureActive = callbacks.isCaptureActive(),
-                                    captureMode = callbacks.getCaptureMode(),
-                                    accessibilityActive = callbacks.isAccessibilityActive(),
-                                    viewOnly = viewOnly,
-                                ),
-                            ),
-                        )
-
-                        callbacks.onClientConnected(
-                            hello.clientName.ifBlank { "Controller" },
-                            remoteIp,
-                            hello.clientId,
-                        )
-
-                        callbacks.getCachedConfigPacket()?.let { configPacket ->
-                            session.send(Frame.Binary(true, configPacket))
-                        }
-
-                        senderJob = session.launch {
-                            for (packet in outboundVideoQueue) {
-                                session.send(Frame.Binary(true, packet))
-                            }
-                        }
-
-                        callbacks.onRequestKeyFrame()
-                        session.launch {
-                            delay(300)
-                            callbacks.onRequestKeyFrame()
-                        }
-                    }
-
-                    "ping" -> {
-                        val ping = runCatching {
-                            ProtocolJson.decodeFromJsonElement<PingPayload>(envelope.payload)
-                        }.getOrNull()
-                        if (ping != null) {
-                            sendEnvelope(
-                                session = session,
-                                type = "pong",
-                                id = envelope.id,
-                                payload = ProtocolJson.encodeToJsonElement(
-                                    PongPayload(seq = ping.seq, echoSentAtMs = ping.sentAtMs),
-                                ),
-                            )
-                        }
-                    }
-
-                    "video_control" -> {
-                        if (!authenticated) continue
-                        val ctrl = runCatching {
-                            ProtocolJson.decodeFromJsonElement<VideoControlPayload>(envelope.payload)
-                        }.getOrNull() ?: continue
-                        when (ctrl.action) {
-                            "request_keyframe" -> callbacks.onRequestKeyFrame()
-                            "set_preset" -> ctrl.preset?.let { callbacks.onVideoPresetChanged(it, ctrl.targetFps) }
-                            "pause" -> callbacks.onVideoPauseChanged(true)
-                            "resume" -> callbacks.onVideoPauseChanged(false)
-                        }
-                    }
-
-                    "input_gesture" -> {
-                        if (!authenticated) continue
-                        if (store.state.value.settings.viewOnlyDefault) {
-                            sendError(session, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
-                            continue
-                        }
-                        val gesture = runCatching {
-                            ProtocolJson.decodeFromJsonElement<InputGesturePayload>(envelope.payload)
-                        }.getOrNull() ?: continue
-                        if (!callbacks.onGestureInput(gesture)) {
-                            sendError(
-                                session,
-                                ErrorCodes.ACCESSIBILITY_DISABLED,
-                                "Layanan Aksesibilitas Moremta belum aktif di HP.",
-                                recoverable = true,
-                            )
-                        }
-                    }
-
-                    "input_touch" -> {
-                        if (!authenticated) continue
-                        if (store.state.value.settings.viewOnlyDefault) {
-                            sendError(session, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
-                            continue
-                        }
-                        val touch = runCatching {
-                            ProtocolJson.decodeFromJsonElement<InputTouchPayload>(envelope.payload)
-                        }.getOrNull() ?: continue
-                        callbacks.onTouchInput(touch)
-                    }
-
-                    "input_key" -> {
-                        if (!authenticated) continue
-                        if (store.state.value.settings.viewOnlyDefault) {
-                            sendError(session, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
-                            continue
-                        }
-                        val key = runCatching {
-                            ProtocolJson.decodeFromJsonElement<InputKeyPayload>(envelope.payload)
-                        }.getOrNull() ?: continue
-                        if (!callbacks.onKeyInput(key)) {
-                            sendError(
-                                session,
-                                ErrorCodes.ACCESSIBILITY_DISABLED,
-                                "Layanan Aksesibilitas Moremta belum aktif di HP.",
-                                recoverable = true,
-                            )
-                        }
-                    }
-
-                    "clipboard_sync" -> {
-                        if (!authenticated) continue
-                        val clip = runCatching {
-                            ProtocolJson.decodeFromJsonElement<ClipboardSyncPayload>(envelope.payload)
-                        }.getOrNull() ?: continue
-                        if (clip.text.toByteArray(Charsets.UTF_8).size <= ProtocolConstants.MAX_CLIPBOARD_BYTES) {
-                            callbacks.onClipboardReceived(clip.text)
-                        }
-                    }
-
-                    "disconnect" -> {
-                        disconnectReason = "CLIENT_DISCONNECTED"
-                        session.close(CloseReason(CloseReason.Codes.NORMAL, "Client disconnected"))
-                        break
-                    }
+                callbacks.onRequestKeyFrame()
+                scope.launch {
+                    delay(300)
+                    callbacks.onRequestKeyFrame()
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Sesi kontrol berakhir: ${e.message}")
-            disconnectReason = e.message ?: "CONNECTION_LOST"
-        } finally {
-            callbacks.onAuthPromptDismissed()
-            senderJob?.cancel()
-            activeControlSession.compareAndSet(session, null)
-            if (authenticated) {
-                callbacks.onClientDisconnected(disconnectReason)
+
+            "ping" -> {
+                val ping = runCatching { ProtocolJson.decodeFromJsonElement<PingPayload>(envelope.payload) }.getOrNull() ?: return
+                sendEnvelope(conn, "pong", ProtocolJson.encodeToJsonElement(PongPayload(ping.seq, ping.sentAtMs)), id = envelope.id)
+            }
+
+            "video_control" -> {
+                if (!st.authenticated) return
+                val ctrl = runCatching { ProtocolJson.decodeFromJsonElement<VideoControlPayload>(envelope.payload) }.getOrNull() ?: return
+                when (ctrl.action) {
+                    "request_keyframe" -> callbacks.onRequestKeyFrame()
+                    "set_preset" -> ctrl.preset?.let { callbacks.onVideoPresetChanged(it, ctrl.targetFps) }
+                    "pause" -> callbacks.onVideoPauseChanged(true)
+                    "resume" -> callbacks.onVideoPauseChanged(false)
+                }
+            }
+
+            "input_gesture" -> {
+                if (!st.authenticated) return
+                if (store.state.value.settings.viewOnlyDefault) {
+                    sendError(conn, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
+                    return
+                }
+                val gesture = runCatching { ProtocolJson.decodeFromJsonElement<InputGesturePayload>(envelope.payload) }.getOrNull() ?: return
+                if (!callbacks.onGestureInput(gesture)) {
+                    sendError(conn, ErrorCodes.ACCESSIBILITY_DISABLED, "Layanan Aksesibilitas Moremta belum aktif di HP.", recoverable = true)
+                }
+            }
+
+            "input_touch" -> {
+                if (!st.authenticated || store.state.value.settings.viewOnlyDefault) return
+                val touch = runCatching { ProtocolJson.decodeFromJsonElement<InputTouchPayload>(envelope.payload) }.getOrNull() ?: return
+                callbacks.onTouchInput(touch)
+            }
+
+            "input_key" -> {
+                if (!st.authenticated) return
+                if (store.state.value.settings.viewOnlyDefault) {
+                    sendError(conn, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
+                    return
+                }
+                val key = runCatching { ProtocolJson.decodeFromJsonElement<InputKeyPayload>(envelope.payload) }.getOrNull() ?: return
+                if (!callbacks.onKeyInput(key)) {
+                    sendError(conn, ErrorCodes.ACCESSIBILITY_DISABLED, "Layanan Aksesibilitas Moremta belum aktif di HP.", recoverable = true)
+                }
+            }
+
+            "clipboard_sync" -> {
+                if (!st.authenticated) return
+                val clip = runCatching { ProtocolJson.decodeFromJsonElement<ClipboardSyncPayload>(envelope.payload) }.getOrNull() ?: return
+                if (clip.text.toByteArray(Charsets.UTF_8).size <= ProtocolConstants.MAX_CLIPBOARD_BYTES) {
+                    callbacks.onClipboardReceived(clip.text)
+                }
+            }
+
+            "disconnect" -> {
+                conn.close(1000, "Client disconnected")
             }
         }
     }
 
-    private suspend fun handleFileSession(session: DefaultWebSocketServerSession) {
-        activeFileSession.set(session)
-        var authorizedClientId: String? = null
-        var clientName = "Controller"
-
-        try {
-            for (frame in session.incoming) {
-                when (frame) {
-                    is Frame.Text -> {
-                        val envelope = runCatching {
-                            ProtocolJson.decodeFromString<MessageEnvelope>(frame.readText())
-                        }.getOrNull() ?: continue
-
-                        when (envelope.type) {
-                            "hello" -> {
-                                val hello = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<HelloPayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-                                clientName = hello.clientName.ifBlank { "Controller" }
-                                val token = hello.fileTransferToken
-                                if (token != null && validFileTokens.containsKey(token)) {
-                                    authorizedClientId = validFileTokens[token]
-                                    sendEnvelope(
-                                        session,
-                                        "hello_ack",
-                                        ProtocolJson.encodeToJsonElement(
-                                            HelloAckPayload(
-                                                hostUuid = store.state.value.hostUuid,
-                                                hostId = store.state.value.deviceId9,
-                                                hostName = store.state.value.settings.deviceName,
-                                                appVersion = BuildConfig.VERSION_NAME,
-                                                certFingerprint = tlsIdentity.fingerprintSha256Hex,
-                                                isTrustedClient = true,
-                                                requireSasVerification = false,
-                                            ),
-                                        ),
-                                        id = envelope.id,
-                                    )
-                                } else {
-                                    sendError(session, ErrorCodes.AUTH_FAILED, "Token transfer file tidak valid.", recoverable = false)
-                                    session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Invalid file token"))
-                                    break
-                                }
-                            }
-
-                            "file_offer" -> {
-                                val clientId = authorizedClientId ?: continue
-                                val offer = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<FileOfferPayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-
-                                fileTransferManager.registerIncomingOffer(offer)
-                                val autoAccept = store.state.value.settings.autoAcceptTrustedFiles &&
-                                    store.isClientTrusted(clientId)
-
-                                val accepted = if (autoAccept) {
-                                    true
-                                } else {
-                                    val deferred = CompletableDeferred<Boolean>()
-                                    callbacks.onPendingFileOffer(
-                                        PendingFileOfferPrompt(offer = offer, senderName = clientName, decision = deferred),
-                                    )
-                                    withTimeoutOrNull(60_000L) { deferred.await() } == true
-                                }
-
-                                if (accepted) {
-                                    val resumeOffset = fileTransferManager.acceptIncoming(offer)
-                                    sendEnvelope(
-                                        session,
-                                        "file_accept",
-                                        ProtocolJson.encodeToJsonElement(
-                                            FileAcceptPayload(transferId = offer.transferId, resumeOffset = resumeOffset),
-                                        ),
-                                        id = envelope.id,
-                                    )
-                                } else {
-                                    fileTransferManager.rejectIncoming(offer.transferId)
-                                    sendEnvelope(
-                                        session,
-                                        "file_reject",
-                                        ProtocolJson.encodeToJsonElement(
-                                            FileRejectPayload(transferId = offer.transferId, reason = "USER_REJECTED"),
-                                        ),
-                                        id = envelope.id,
-                                    )
-                                }
-                            }
-
-                            "file_accept" -> {
-                                val accept = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<FileAcceptPayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-                                val entry = outgoingPendingFiles.remove(accept.transferId) ?: continue
-                                val (file, mime, sha) = entry
-                                session.launch(Dispatchers.IO) {
-                                    streamOutgoingFile(session, accept.transferId, file, mime, sha, accept.resumeOffset)
-                                }
-                            }
-
-                            "file_reject" -> {
-                                val rej = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<FileRejectPayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-                                outgoingPendingFiles.remove(rej.transferId)
-                                fileTransferManager.rejectIncoming(rej.transferId)
-                            }
-
-                            "file_complete" -> {
-                                val comp = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<FileCompletePayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-                                val (ok, computedSha) = fileTransferManager.finalizeIncoming(comp.transferId)
-                                sendEnvelope(
-                                    session,
-                                    "file_verify_result",
-                                    ProtocolJson.encodeToJsonElement(
-                                        FileVerifyResultPayload(
-                                            transferId = comp.transferId,
-                                            ok = ok,
-                                            computedSha256 = computedSha,
-                                        ),
-                                    ),
-                                )
-                            }
-
-                            "file_verify_result" -> {
-                                val res = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<FileVerifyResultPayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-                                if (!res.ok) {
-                                    fileTransferManager.cancelTransfer(res.transferId)
-                                }
-                            }
-
-                            "file_cancel" -> {
-                                val cancel = runCatching {
-                                    ProtocolJson.decodeFromJsonElement<FileCancelPayload>(envelope.payload)
-                                }.getOrNull() ?: continue
-                                cancelledTransfers.add(cancel.transferId)
-                                fileTransferManager.cancelTransfer(cancel.transferId)
-                            }
-                        }
-                    }
-
-                    is Frame.Binary -> {
-                        if (authorizedClientId == null) continue
-                        val raw = frame.readBytes()
-                        if (raw.isEmpty() || raw[0] != BinaryFrameCodec.TYPE_FILE_CHUNK) continue
-                        val chunk = runCatching { BinaryFrameCodec.decodeFileChunk(raw) }.getOrNull() ?: continue
-                        val received = fileTransferManager.handleIncomingChunk(chunk)
-                        if (received != null && received % (512 * 1024L) < chunk.payload.size) {
-                            sendEnvelope(
-                                session,
-                                "file_progress",
-                                ProtocolJson.encodeToJsonElement(
-                                    FileProgressPayload(
-                                        transferId = chunk.transferId.toString(),
-                                        bytesReceived = received,
-                                    ),
-                                ),
-                            )
-                        }
-                    }
-
-                    else -> Unit
+    private suspend fun handleFileText(conn: WebSocket, text: String) {
+        val st = fileStates[conn] ?: return
+        val envelope = runCatching { ProtocolJson.decodeFromString<MessageEnvelope>(text) }.getOrNull() ?: return
+        when (envelope.type) {
+            "hello" -> {
+                val hello = runCatching { ProtocolJson.decodeFromJsonElement<HelloPayload>(envelope.payload) }.getOrNull() ?: return
+                st.clientName = hello.clientName.ifBlank { "Controller" }
+                val token = hello.fileTransferToken
+                if (token != null && validFileTokens.containsKey(token)) {
+                    st.authorizedClientId = validFileTokens[token]
+                    sendEnvelope(
+                        conn,
+                        "hello_ack",
+                        ProtocolJson.encodeToJsonElement(
+                            HelloAckPayload(
+                                hostUuid = store.state.value.hostUuid,
+                                hostId = store.state.value.deviceId9,
+                                hostName = store.state.value.settings.deviceName,
+                                appVersion = BuildConfig.VERSION_NAME,
+                                certFingerprint = tlsIdentity.fingerprintSha256Hex,
+                                isTrustedClient = true,
+                                requireSasVerification = false,
+                            ),
+                        ),
+                        id = envelope.id,
+                    )
+                } else {
+                    sendError(conn, ErrorCodes.AUTH_FAILED, "Token transfer file tidak valid.", recoverable = false)
+                    conn.close(1008, "Invalid file token")
                 }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Sesi file berakhir: ${e.message}")
-        } finally {
-            activeFileSession.compareAndSet(session, null)
+
+            "file_offer" -> {
+                val clientId = st.authorizedClientId ?: return
+                val offer = runCatching { ProtocolJson.decodeFromJsonElement<FileOfferPayload>(envelope.payload) }.getOrNull() ?: return
+                fileTransferManager.registerIncomingOffer(offer)
+                val autoAccept = store.state.value.settings.autoAcceptTrustedFiles && store.isClientTrusted(clientId)
+                val accepted = if (autoAccept) {
+                    true
+                } else {
+                    val deferred = CompletableDeferred<Boolean>()
+                    callbacks.onPendingFileOffer(PendingFileOfferPrompt(offer, st.clientName, deferred))
+                    withTimeoutOrNull(60_000L) { deferred.await() } == true
+                }
+                if (accepted) {
+                    val resumeOffset = fileTransferManager.acceptIncoming(offer)
+                    sendEnvelope(conn, "file_accept", ProtocolJson.encodeToJsonElement(FileAcceptPayload(offer.transferId, resumeOffset)), id = envelope.id)
+                } else {
+                    fileTransferManager.rejectIncoming(offer.transferId)
+                    sendEnvelope(conn, "file_reject", ProtocolJson.encodeToJsonElement(FileRejectPayload(offer.transferId, "USER_REJECTED")), id = envelope.id)
+                }
+            }
+
+            "file_accept" -> {
+                val accept = runCatching { ProtocolJson.decodeFromJsonElement<FileAcceptPayload>(envelope.payload) }.getOrNull() ?: return
+                val entry = outgoingPendingFiles.remove(accept.transferId) ?: return
+                val (file, mime, sha) = entry
+                scope.launch(Dispatchers.IO) {
+                    streamOutgoingFile(conn, accept.transferId, file, mime, sha, accept.resumeOffset)
+                }
+            }
+
+            "file_reject" -> {
+                val rej = runCatching { ProtocolJson.decodeFromJsonElement<FileRejectPayload>(envelope.payload) }.getOrNull() ?: return
+                outgoingPendingFiles.remove(rej.transferId)
+                fileTransferManager.rejectIncoming(rej.transferId)
+            }
+
+            "file_complete" -> {
+                val comp = runCatching { ProtocolJson.decodeFromJsonElement<FileCompletePayload>(envelope.payload) }.getOrNull() ?: return
+                val (ok, computedSha) = fileTransferManager.finalizeIncoming(comp.transferId)
+                sendEnvelope(conn, "file_verify_result", ProtocolJson.encodeToJsonElement(FileVerifyResultPayload(comp.transferId, ok, computedSha)))
+            }
+
+            "file_cancel" -> {
+                val cancel = runCatching { ProtocolJson.decodeFromJsonElement<FileCancelPayload>(envelope.payload) }.getOrNull() ?: return
+                cancelledTransfers.add(cancel.transferId)
+                fileTransferManager.cancelTransfer(cancel.transferId)
+            }
         }
     }
 
-    private suspend fun streamOutgoingFile(
-        session: DefaultWebSocketServerSession,
+    private fun streamOutgoingFile(
+        conn: WebSocket,
         transferId: String,
         file: File,
         mimeType: String,
@@ -940,11 +761,10 @@ class HostWebSocketServer(
         val total = file.length()
         val buf = ByteArray(ProtocolConstants.FILE_CHUNK_SIZE)
         var offset = resumeOffset.coerceIn(0L, total)
-
         try {
             FileInputStream(file).use { fis ->
                 if (offset > 0L) fis.skip(offset)
-                while (offset < total) {
+                while (offset < total && conn.isOpen) {
                     if (cancelledTransfers.remove(transferId)) {
                         fileTransferManager.cancelTransfer(transferId)
                         return
@@ -952,83 +772,34 @@ class HostWebSocketServer(
                     val read = fis.read(buf)
                     if (read <= 0) break
                     val chunkBytes = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
-                    val packet = BinaryFrameCodec.encodeFileChunk(uuid, offset, chunkBytes)
-                    session.send(Frame.Binary(true, packet))
+                    conn.send(BinaryFrameCodec.encodeFileChunk(uuid, offset, chunkBytes))
                     offset += read
-                    fileTransferManager.recordOutgoingProgress(
-                        transferId = transferId,
-                        fileName = file.name,
-                        mimeType = mimeType,
-                        sizeBytes = total,
-                        bytesSent = offset,
-                        sha256 = sha256,
-                        status = TransferStatus.TRANSFERRING,
-                    )
+                    fileTransferManager.recordOutgoingProgress(transferId, file.name, mimeType, total, offset, sha256, TransferStatus.TRANSFERRING)
                 }
             }
-            sendEnvelope(
-                session,
-                "file_complete",
-                ProtocolJson.encodeToJsonElement(FileCompletePayload(transferId = transferId)),
-            )
-            fileTransferManager.recordOutgoingProgress(
-                transferId = transferId,
-                fileName = file.name,
-                mimeType = mimeType,
-                sizeBytes = total,
-                bytesSent = total,
-                sha256 = sha256,
-                status = TransferStatus.COMPLETED,
-            )
+            sendEnvelope(conn, "file_complete", ProtocolJson.encodeToJsonElement(FileCompletePayload(transferId)))
+            fileTransferManager.recordOutgoingProgress(transferId, file.name, mimeType, total, total, sha256, TransferStatus.COMPLETED)
         } catch (e: Exception) {
-            fileTransferManager.recordOutgoingProgress(
-                transferId = transferId,
-                fileName = file.name,
-                mimeType = mimeType,
-                sizeBytes = total,
-                bytesSent = offset,
-                sha256 = sha256,
-                status = TransferStatus.FAILED,
-                errorMessage = e.message ?: "Gagal mengirim file",
-            )
+            fileTransferManager.recordOutgoingProgress(transferId, file.name, mimeType, total, offset, sha256, TransferStatus.FAILED, e.message)
         }
     }
 
-    private suspend fun sendEnvelope(
-        session: DefaultWebSocketServerSession,
-        type: String,
-        payload: kotlinx.serialization.json.JsonElement,
-        id: String? = null,
-    ) {
-        val env = MessageEnvelope(
-            v = ProtocolConstants.PROTOCOL_VERSION,
-            type = type,
-            id = id,
-            ts = System.currentTimeMillis(),
-            payload = payload,
-        )
-        session.send(Frame.Text(ProtocolJson.encodeToString(env)))
+    private fun sendEnvelope(conn: WebSocket, type: String, payload: JsonElement, id: String? = null) {
+        if (!conn.isOpen) return
+        val env = MessageEnvelope(v = ProtocolConstants.PROTOCOL_VERSION, type = type, id = id, ts = System.currentTimeMillis(), payload = payload)
+        runCatching { conn.send(ProtocolJson.encodeToString(env)) }
     }
 
-    private suspend fun sendError(
-        session: DefaultWebSocketServerSession,
-        code: String,
-        message: String,
-        recoverable: Boolean,
-        retryAfterSeconds: Int? = null,
-    ) {
-        sendEnvelope(
-            session = session,
-            type = "error",
-            payload = ProtocolJson.encodeToJsonElement(
-                ErrorPayload(
-                    code = code,
-                    message = message,
-                    recoverable = recoverable,
-                    retryAfterSeconds = retryAfterSeconds,
-                ),
-            ),
-        )
+    private fun sendError(conn: WebSocket, code: String, message: String, recoverable: Boolean, retryAfterSeconds: Int? = null) {
+        sendEnvelope(conn, "error", ProtocolJson.encodeToJsonElement(ErrorPayload(code, message, recoverable, retryAfterSeconds)))
+    }
+
+    private fun buildSslContext(identity: TlsIdentity): SSLContext {
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(identity.keyStore, identity.password)
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(kmf.keyManagers, null, SecureRandom())
+        return ctx
     }
 
     companion object {

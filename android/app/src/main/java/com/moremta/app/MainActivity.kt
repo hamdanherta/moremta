@@ -22,15 +22,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -44,7 +54,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -57,8 +69,6 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VolumeDown
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +103,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -104,11 +115,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.moremta.app.capture.HostForegroundService
 import com.moremta.app.capture.HostRuntimeState
 import com.moremta.app.capture.HostRuntimeUiState
+import com.moremta.app.capture.HostSessionManager
 import com.moremta.app.controller.AndroidRemoteClient
 import com.moremta.app.controller.ControllerConnStatus
 import com.moremta.app.controller.ControllerSessionState
@@ -131,25 +144,29 @@ import java.io.File
 import java.io.FileOutputStream
 
 private val MoremtaLightColors = lightColorScheme(
-    primary = Color(0xFF0F6CBD),
+    primary = Color(0xFF0071E3),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCEEFF),
-    secondary = Color(0xFF0D7C66),
-    background = Color(0xFFF3F6FA),
+    primaryContainer = Color(0xFFE0F0FF),
+    secondary = Color(0xFF16803C),
+    background = Color(0xFFF5F5F7),
     surface = Color(0xFFFFFFFF),
-    surfaceVariant = Color(0xFFE7EEF6),
-    outline = Color(0xFFCBD5E1),
+    surfaceVariant = Color(0xFFEBEDF0),
+    onSurface = Color(0xFF1D1D1F),
+    onSurfaceVariant = Color(0xFF6E6E73),
+    outline = Color(0x1F0F172A),
 )
 
 private val MoremtaDarkColors = darkColorScheme(
-    primary = Color(0xFF4DA3FF),
+    primary = Color(0xFF2997FF),
     onPrimary = Color(0xFF061B31),
-    primaryContainer = Color(0xFF14314D),
-    secondary = Color(0xFF34D399),
-    background = Color(0xFF0E141B),
-    surface = Color(0xFF161F2A),
-    surfaceVariant = Color(0xFF1F2B3A),
-    outline = Color(0xFF334155),
+    primaryContainer = Color(0xFF122C47),
+    secondary = Color(0xFF30D158),
+    background = Color(0xFF0C0D10),
+    surface = Color(0xFF16181D),
+    surfaceVariant = Color(0xFF22252D),
+    onSurface = Color(0xFFF5F5F7),
+    onSurfaceVariant = Color(0xFF98989D),
+    outline = Color(0x1FFFFFFF),
 )
 
 class MainActivity : ComponentActivity() {
@@ -164,6 +181,8 @@ class MainActivity : ComponentActivity() {
         passwordStore = SecurePasswordStore(filesDir)
         remoteClient = AndroidRemoteClient(store)
         discoveryScanner = LanDiscoveryManager(this, store.state.value.settings.udpDiscoveryPort)
+        // Langsung aktifkan mode Standby WSS + Discovery begitu aplikasi dibuka!
+        HostSessionManager.ensureStandbyListening(this)
 
         setContent {
             val appState by store.state.collectAsState()
@@ -222,9 +241,15 @@ private fun MoremtaMainApp(
     val isEn = appState.settings.language == "en"
     var selectedTab by remember { mutableIntStateOf(0) }
     var showQrDialog by remember { mutableStateOf(false) }
+    var certFingerprint by remember { mutableStateOf("") }
 
-    val tlsIdentity = remember {
-        TlsCertificateManager.getOrCreateIdentity(context.filesDir, appState.settings.deviceName)
+    LaunchedEffect(Unit) {
+        val fp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                TlsCertificateManager.getOrCreateIdentity(context.filesDir, appState.settings.deviceName).fingerprintSha256Hex
+            }.getOrDefault("")
+        }
+        certFingerprint = fp
     }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -243,6 +268,7 @@ private fun MoremtaMainApp(
             )
             ContextCompat.startForegroundService(context, intent)
         } else {
+            HostRuntimeState.respondAuth(false)
             Toast.makeText(
                 context,
                 if (isEn) "Screen capture permission denied." else "Izin tangkap layar ditolak.",
@@ -306,7 +332,18 @@ private fun MoremtaMainApp(
                 }
             },
             confirmButton = {
-                Button(onClick = { HostRuntimeState.respondAuth(true) }) {
+                Button(onClick = {
+                    if (HostSessionManager.isCaptureAttached) {
+                        HostRuntimeState.respondAuth(true)
+                    } else {
+                        val pm = context.getSystemService(MediaProjectionManager::class.java)
+                        if (pm != null) {
+                            projectionLauncher.launch(pm.createScreenCaptureIntent())
+                        } else {
+                            HostRuntimeState.respondAuth(true)
+                        }
+                    }
+                }) {
                     Text(if (isEn) "Accept" else "Terima")
                 }
             },
@@ -349,14 +386,14 @@ private fun MoremtaMainApp(
 
     // Dialog QR Code Host (Fase 6 — tanpa password)
     if (showQrDialog) {
-        val qrUri = remember(appState.deviceId9, hostState.localIp, appState.settings.tcpPort) {
+        val qrUri = remember(appState.deviceId9, hostState.localIp, appState.settings.tcpPort, certFingerprint) {
             QrPayloadCodec.encode(
                 QrConnectPayload(
                     version = ProtocolConstants.PROTOCOL_VERSION,
                     id = appState.deviceId9,
                     ip = hostState.localIp.ifBlank { "127.0.0.1" },
                     port = appState.settings.tcpPort,
-                    fp = tlsIdentity.fingerprintSha256Hex,
+                    fp = certFingerprint.ifBlank { "0".repeat(64) },
                     name = appState.settings.deviceName,
                 ),
             )
@@ -471,13 +508,21 @@ private fun MoremtaMainApp(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background),
         ) {
-            when (selectedTab) {
+            AnimatedContent(
+                targetState = selectedTab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "MoremtaTabCrossfade",
+            ) { currentTab ->
+                when (currentTab) {
                 0 -> HostTab(
                     appState = appState,
                     hostState = hostState,
                     a11yActive = a11yActive,
                     isEn = isEn,
-                    onNewId = { store.regenerateDeviceId9() },
+                    onNewId = {
+                        val newId = store.regenerateDeviceId9()
+                        HostSessionManager.updateAdvertisedId(context, newId)
+                    },
                     onCopyId = { copyText(context, appState.deviceId9, "ID Moremta") },
                     onShowQr = { showQrDialog = true },
                     onToggleViewOnly = { enabled ->
@@ -561,13 +606,14 @@ private fun MoremtaMainApp(
                     passwordStore = passwordStore,
                     a11yActive = a11yActive,
                     localIp = hostState.localIp,
-                    certFp = tlsIdentity.fingerprintSha256Hex,
+                    certFp = certFingerprint,
                     isEn = isEn,
                     onUpdateSettings = { store.updateSettings(it) },
                     onExportSafeLogs = {
                         copyText(context, store.exportSafeLogs().ifBlank { "(Belum ada log)" }, "Log Aman Moremta")
                     },
                 )
+            }
             }
         }
     }
@@ -596,24 +642,26 @@ private fun HostTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Kartu ID 9 Digit
+        // Kartu ID 9 Digit (Apple-style optical typography & tactile buttons)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp)),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(20.dp),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = if (isEn) "YOUR DEVICE ID (LOCAL LAN)" else "ID PERANGKAT INI (LAN LOKAL)",
                     style = MaterialTheme.typography.labelSmall,
+                    letterSpacing = 0.6.sp,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     text = CryptoUtils.formatDeviceId9(appState.deviceId9),
                     style = MaterialTheme.typography.headlineLarge,
+                    letterSpacing = (-0.5).sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                 )
@@ -623,21 +671,62 @@ private fun HostTab(
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = onCopyId) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isEn) "Copy" else "Salin")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val copyInteraction = remember { MutableInteractionSource() }
+                    val copyPressed by copyInteraction.collectIsPressedAsState()
+                    val copyScale by animateFloatAsState(
+                        if (copyPressed) 0.96f else 1f,
+                        spring(dampingRatio = 1.0f, stiffness = 900f),
+                        label = "copyScale",
+                    )
+                    OutlinedButton(
+                        onClick = onCopyId,
+                        interactionSource = copyInteraction,
+                        modifier = Modifier.weight(1f).scale(copyScale),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (isEn) "Copy" else "Salin", maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(onClick = onNewId) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (isEn) "New ID" else "ID Baru")
+
+                    val newIdInteraction = remember { MutableInteractionSource() }
+                    val newIdPressed by newIdInteraction.collectIsPressedAsState()
+                    val newIdScale by animateFloatAsState(
+                        if (newIdPressed) 0.96f else 1f,
+                        spring(dampingRatio = 1.0f, stiffness = 900f),
+                        label = "newIdScale",
+                    )
+                    OutlinedButton(
+                        onClick = onNewId,
+                        interactionSource = newIdInteraction,
+                        modifier = Modifier.weight(1.1f).scale(newIdScale),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (isEn) "New ID" else "ID Baru", maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(onClick = onShowQr) {
-                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("QR")
+
+                    val qrInteraction = remember { MutableInteractionSource() }
+                    val qrPressed by qrInteraction.collectIsPressedAsState()
+                    val qrScale by animateFloatAsState(
+                        if (qrPressed) 0.96f else 1f,
+                        spring(dampingRatio = 1.0f, stiffness = 900f),
+                        label = "qrScale",
+                    )
+                    OutlinedButton(
+                        onClick = onShowQr,
+                        interactionSource = qrInteraction,
+                        modifier = Modifier.weight(0.85f).scale(qrScale),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("QR", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -735,8 +824,23 @@ private fun HostTab(
                         Text(if (isEn) "Stop Host Session" else "Hentikan Sesi Host")
                     }
                 } else {
-                    Button(onClick = onStartHost, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (isEn) "Start Screen Host (TLS / WSS)" else "Mulai Bagikan Layar (TLS / WSS)")
+                    val startInteraction = remember { MutableInteractionSource() }
+                    val startPressed by startInteraction.collectIsPressedAsState()
+                    val startScale by animateFloatAsState(
+                        if (startPressed) 0.97f else 1f,
+                        spring(dampingRatio = 1.0f, stiffness = 900f),
+                        label = "startScale",
+                    )
+                    Button(
+                        onClick = onStartHost,
+                        interactionSource = startInteraction,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).scale(startScale),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(
+                            if (isEn) "Start Screen Host (TLS / WSS)" else "Mulai Bagikan Layar (TLS / WSS)",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -897,16 +1001,16 @@ private fun ControllerTab(
             // Bar navigasi Android
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 IconButton(onClick = { onKey(InputKeyPayload(kind = "system", action = "back")) }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 IconButton(onClick = { onKey(InputKeyPayload(kind = "system", action = "home")) }) {
                     Icon(Icons.Default.Home, contentDescription = "Home")
                 }
                 IconButton(onClick = { onKey(InputKeyPayload(kind = "system", action = "volume_down")) }) {
-                    Icon(Icons.Default.VolumeDown, contentDescription = "Vol-")
+                    Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Vol-")
                 }
                 IconButton(onClick = { onKey(InputKeyPayload(kind = "system", action = "volume_up")) }) {
-                    Icon(Icons.Default.VolumeUp, contentDescription = "Vol+")
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vol+")
                 }
                 IconButton(onClick = { onKey(InputKeyPayload(kind = "system", action = "lock_screen")) }) {
                     Icon(Icons.Default.Lock, contentDescription = "Lock")

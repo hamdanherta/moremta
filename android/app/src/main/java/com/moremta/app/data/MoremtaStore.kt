@@ -99,13 +99,17 @@ class MoremtaStore(private val storageDir: File) {
             if (loaded != null) return loaded
         }
         val fresh = PersistedAppState()
-        save(fresh)
+        writeToDisk(fresh)
         return fresh
     }
 
     @Synchronized
     private fun save(next: PersistedAppState) {
         _state.value = next
+        writeToDisk(next)
+    }
+
+    private fun writeToDisk(next: PersistedAppState) {
         runCatching {
             storageDir.mkdirs()
             file.writeText(ProtocolJson.encodeToString(next))

@@ -116,6 +116,27 @@ function registerIpc() {
     return true;
   });
 
+  ipcMain.handle('moremta:connect-by-id', async (_e, rawId: string) => {
+    const clean = rawId.replace(/\D/g, '');
+    if (clean.length !== 9) {
+      return { ok: false, error: 'ID perangkat harus 9 digit angka (contoh: 482 917 305).' };
+    }
+    const found = await discovery.resolveById(clean, 4500);
+    if (!found) {
+      return {
+        ok: false,
+        error: `Perangkat dengan ID ${clean} tidak ditemukan di jaringan lokal. Pastikan HP sudah menekan "Mulai Bagikan Layar" di Wi-Fi yang sama.`,
+      };
+    }
+    wssClient.connect({
+      ip: found.ip,
+      port: found.port,
+      connectMethod: 'id',
+      targetId: found.id,
+    });
+    return { ok: true, ip: found.ip, port: found.port, name: found.name };
+  });
+
   ipcMain.handle('moremta:connect-qr', (_e, qrUri: string) => {
     const parsed = parseQrUri(qrUri);
     if (!parsed) return { ok: false, error: 'URI QR tidak valid (harus diawali moremta://connect?...)' };
