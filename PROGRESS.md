@@ -6,8 +6,8 @@
 
 | Fase | Lingkup | Status | Commit |
 | :--- | :--- | :--- | :--- |
-| **Fase 0** | Cek alat, struktur monorepo, `protocol/PROTOCOL.md`, `docs/RISKS.md`, `PROGRESS.md` | **Selesai** | `fase-0` |
-| **Fase 1** | Bukti teknis (PoC): UI seadanya, capture layar Android (H.264), tampilan Windows (WebCodecs), klik Windows -> tap Android via IP manual | Belum | - |
+| **Fase 0** | Cek alat, struktur monorepo, `protocol/PROTOCOL.md`, `docs/RISKS.md`, `PROGRESS.md` | **Selesai** | `340ae96` |
+| **Fase 1** | Bukti teknis (PoC): UI seadanya, capture layar Android (H.264), tampilan Windows (WebCodecs), klik Windows -> tap Android via IP manual | **Selesai (menunggu konfirmasi uji manual)** | `fase-1` |
 | **Fase 2** | TLS self-signed + TOFU + SAS 6 digit, ID 9 digit, discovery mDNS + UDP fallback, Terima/Tolak, password PBKDF2+HMAC, rate limit | Belum | - |
 | **Fase 3** | Semua gesture, keyboard, tombol navigasi, rotasi, preset kualitas, bitrate adaptif, reconnect otomatis | Belum | - |
 | **Fase 4** | Transfer file dua arah (koneksi terpisah, progress, batal, resume, SHA-256, SAF, konfirmasi) | Belum | - |
@@ -18,21 +18,37 @@
 
 ---
 
-## Yang Sudah Selesai (Fase 0)
+## Yang Sudah Selesai
+
+### Fase 0
 - Pengecekan seluruh alat pengembangan di mesin lokal (Git, JDK, Android SDK, Node.js/npm, ADB).
-- Verifikasi versi stabil terbaru stack (Android API 37 / `ACCESS_LOCAL_NETWORK`, AGP 9.x / JDK 17+, Kotlin 2.x, Compose BOM, Ktor 3.x, Electron, React 19, TypeScript 5, Tailwind CSS 4).
-- Pembentukan struktur monorepo: `android/`, `windows/`, `protocol/`, `docs/`, `.gitignore`, `README.md`.
-- Penulisan kontrak protokol lengkap di `protocol/PROTOCOL.md`.
-- Penulisan daftar risiko & batasan OS di `docs/RISKS.md`.
+- Struktur monorepo (`android/`, `windows/`, `protocol/`, `docs/`), `protocol/PROTOCOL.md`, `docs/RISKS.md`, `PROGRESS.md`.
 
-## Yang Belum Dikerjakan / Perlu Tindakan Sebelum Fase 1
-1. **Lingkungan Lokal User (aksi satu per satu)**:
-   - Ubah `JAVA_HOME` dari JDK 11 ke **JDK 17** yang sudah terinstal di `C:\Program Files\Java\jdk-17`.
-   - Perbarui **Node.js** dari `v20.19.5` ke **v22 LTS atau v24 LTS** agar kompatibel penuh dengan Electron & tooling terbaru.
-   - Siapkan komponen Android SDK (`android-37` + `build-tools` terbaru jika ingin langsung targetSdk 37, atau sementara `android-36` sambil menginstal `cmdline-tools` / Android 37).
-   - Hubungkan 1 HP Android (minimal Android 10 / API 29) dengan USB Debugging aktif untuk uji Fase 1.
-2. **Keputusan Desain Panel Kiri Windows (untuk Fase 5)**:
-   - Konfirmasi apakah Windows v1 memakai **Opsi A** (punya ID 9 digit & menerima transfer file masuk dari HP) atau **Opsi B** (diganti Info Perangkat Ini tanpa ID).
+### Fase 1 (Bukti Teknis / PoC)
+- **Android Host (`android/`)**:
+  - Proyek Gradle Kotlin DSL (AGP 8.10.1, Kotlin 2.1.20, Compose BOM 2025.05.01, Ktor CIO 3.1.3, Gradle Wrapper 8.13, `minSdk = 29`, `compileSdk/targetSdk = 36`).
+  - Protokol pesan JSON `v=1` + codec frame video biner 18-byte Big-Endian (`BinaryFrameCodec`) + pemeta koordinat ternormalisasi `0..1` (`CoordinateMapper`).
+  - `ScreenCaptureEncoder`: menangkap layar via `MediaProjection` + `VirtualDisplay` + `MediaCodec` H.264 Annex B dengan SPS/PPS inline sebelum setiap IDR keyframe dan dimensi kelipatan 16.
+  - `HostForegroundService`: Foreground Service (`mediaProjection`) sesuai urutan Android 14+, notifikasi aktif dengan tombol **Putuskan**, deteksi `MediaProjection.Callback.onStop()`.
+  - `MoremtaAccessibilityService`: injeksi sentuhan tap ternormalisasi melalui `dispatchGesture`.
+  - `HostWebSocketServer`: Ktor CIO WebSocket (`/ws/control`, port `47800`), 1 controller aktif, ping/pong, streaming video H.264 biner.
+  - UI Compose PoC di `MainActivity` (alamat IP lokal, status Aksesibilitas, tombol Mulai/Hentikan Host, statistik frame & tap terakhir).
+  - Build APK debug & seluruh unit test lulus (`gradlew testDebugUnitTest assembleDebug`).
+- **Windows Controller (`windows/`)**:
+  - Proyek Electron 35 + React 19 + TypeScript 5.8 + Tailwind CSS 4 + Vite 6 + Vitest 3.
+  - Decoder protokol biner 18-byte + ekstraktor codec H.264 `avc1.XXXXXX` dari SPS Annex B + `H264WebCodecsPlayer` (WebCodecs `VideoDecoder`, memanggil `frame.close()` segera setelah render, drop P-frame saat antrean menumpuk).
+  - UI PoC di `App.tsx`: input IP & port manual, tampilan layar HP proporsional pada `<canvas>`, klik layar -> tap ternormalisasi `(0..1)` ke HP, indikator FPS, resolusi, dan Ping RTT.
+  - Unit test (5/5 lulus), typecheck TypeScript, Vite build, dan Electron main/preload build sukses.
 
-## Bug Diketahui
-- Belum ada (belum ada kode aplikasi yang dijalankan).
+## Yang Belum Dikerjakan / Catatan Penting
+1. **Uji Manual Fase 1 di Perangkat Nyata** (menunggu konfirmasi pengguna):
+   - Pasang `app-debug.apk` ke HP Android, aktifkan Aksesibilitas & Mulai Host, jalankan Electron di Windows, hubungkan via IP lokal, dan verifikasi layar tampil + klik menjadi tap.
+2. **Keamanan Fase 1 masih PoC (`ws://` tanpa TLS & tanpa auth)**:
+   - Akan diganti penuh ke `wss://` (TLS self-signed + TOFU + kode 6 digit + password PBKDF2/HMAC + rate limit + discovery mDNS/UDP) pada **Fase 2**.
+3. **Target SDK 37 (`ACCESS_LOCAL_NETWORK`)**:
+   - Saat ini memakai `compileSdk/targetSdk = 36` sesuai SDK yang sudah terpasang di mesin lokal; akan dinaikkan ke API 37 ketika platform `android-37` sudah diinstal.
+4. **Konfirmasi Desain Panel Kiri Windows v1 (Opsi A vs Opsi B)** untuk Fase 4–5.
+
+## Bug / Risiko Diketahui
+- Pada Android 13+, instalasi APK sideload akan memunculkan proteksi *Restricted Settings* saat mengaktifkan Aksesibilitas (perlu buka Info Aplikasi → titik tiga kanan atas → Izinkan pengaturan terbatas). Panduan dalam aplikasi akan ditambahkan di Fase 7.
+- Pada Fase 1, jika layar HP berubah orientasi (portrait ↔ landscape) saat sesi berlangsung, encoder belum otomatis restart menyesuaikan rotasi (masuk lingkup **Fase 3**).

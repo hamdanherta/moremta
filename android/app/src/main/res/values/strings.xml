@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Moremta</string>
+    <string name="accessibility_service_label">Moremta Kontrol Sentuh</string>
+    <string name="accessibility_service_description">Mengizinkan Moremta meneruskan sentuhan (tap, geser, navigasi) dari perangkat pengontrol Anda di jaringan lokal yang sama.</string>
+</resources>

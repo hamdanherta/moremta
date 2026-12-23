@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+:root {
+  --m-primary: #2563EB;
+  --m-primary-hover: #1D4ED8;
+  --m-tint: #EFF6FF;
+  --m-canvas: #F4F7FB;
+  --m-surface: #FFFFFF;
+  --m-border: #E2E8F0;
+  --m-text: #0F172A;
+  --m-text-muted: #64748B;
+  --m-online: #22C55E;
+  --m-danger: #EF4444;
+}
+
+body {
+  margin: 0;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background-color: var(--m-canvas);
+  color: var(--m-text);
+}
