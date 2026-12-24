@@ -56,11 +56,11 @@ function setupTray() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 820,
-    minWidth: 900,
-    minHeight: 620,
-    backgroundColor: '#F3F6FA',
+    width: 1320,
+    height: 840,
+    minWidth: 960,
+    minHeight: 640,
+    backgroundColor: '#F6F8FC',
     title: 'Moremta — Controller Desktop',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

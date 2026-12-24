@@ -1,5 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  Camera,
+  Clipboard,
+  FolderOpen,
+  History,
+  Lock,
+  MonitorSmartphone,
+  Radio,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  ShieldCheck,
+  Smartphone,
+  Upload,
+  Video,
+  Wifi,
+} from 'lucide-react';
+import {
   computeNormalizedCanvasTap,
   decodeBinaryVideoFrame,
   DEFAULT_PORT,
@@ -137,7 +156,6 @@ interface MoremtaDesktopApi {
     expectedQrFp?: string | null;
   }) => Promise<boolean>;
   connectById: (rawId: string) => Promise<{ ok: boolean; ip?: string; port?: number; name?: string; error?: string }>;
-  connectQr: (qrUri: string) => Promise<{ ok: boolean; error?: string }>;
   submitAuth: (payload: {
     mode: 'accept_reject' | 'password';
     password: string | null;
@@ -222,7 +240,7 @@ export default function App() {
     videoFps: 30,
     videoPreset: 'balanced',
     pingMs: null,
-    statusText: 'Siap menghubungkan ke HP Android.',
+    statusText: 'Masukkan ID 9 digit HP Android untuk memulai.',
     errorText: null,
     transfers: [],
     pendingIncomingOffer: null,
@@ -255,6 +273,7 @@ export default function App() {
     droppedFrames: 0,
   });
 
+  const idInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const playerRef = useRef<H264WebCodecsPlayer | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -267,7 +286,6 @@ export default function App() {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
   };
 
-  // Sinkronisasi tema Terang/Gelap/Sistem
   useEffect(() => {
     const theme = persisted?.settings.theme ?? 'light';
     const root = document.documentElement;
@@ -276,7 +294,6 @@ export default function App() {
     root.classList.toggle('dark', dark);
   }, [persisted?.settings.theme]);
 
-  // Inisialisasi state & listener IPC Electron
   useEffect(() => {
     if (!api) return;
     api.getState().then((res) => {
@@ -323,7 +340,6 @@ export default function App() {
     };
   }, [api]);
 
-  // Pintasan keyboard (Fase 7) + Escape tutup modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && session.status === 'awaiting_auth') {
@@ -354,14 +370,15 @@ export default function App() {
     if (!api) return;
     const digits = targetIdInput.replace(/\D/g, '');
     if (digits.length !== 9) {
-      showToast(isEn ? 'Enter a 9-digit device ID.' : 'Masukkan ID 9 digit HP Android (contoh: 482 917 305).');
+      showToast(isEn ? 'Enter a 9-digit Android ID.' : 'Masukkan ID 9 digit HP Android (contoh: 552 491 675).');
       return;
     }
+    setTab('remote');
     setIsResolvingId(true);
     try {
       const res = await api.connectById(digits);
       if (!res.ok) {
-        showToast(res.error || 'Perangkat tidak ditemukan.');
+        showToast(res.error || 'Perangkat tidak ditemukan di jaringan lokal.');
       }
     } finally {
       setIsResolvingId(false);
@@ -508,19 +525,33 @@ export default function App() {
     setPersisted(next);
   };
 
-  const navItems: Array<{ id: NavTab; label: string }> = useMemo(
+  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = useMemo(
     () => [
-      { id: 'remote', label: isEn ? 'Remote' : 'Remote' },
-      { id: 'files', label: isEn ? 'File Transfer' : 'Transfer File' },
-      { id: 'history', label: isEn ? 'History & Trust' : 'Riwayat' },
-      { id: 'settings', label: isEn ? 'Settings' : 'Pengaturan' },
+      { id: 'remote', label: 'Remote', icon: <MonitorSmartphone className="h-[18px] w-[18px]" /> },
+      { id: 'files', label: isEn ? 'File Transfer' : 'Transfer File', icon: <FolderOpen className="h-[18px] w-[18px]" /> },
+      { id: 'history', label: isEn ? 'History & Trust' : 'Riwayat', icon: <History className="h-[18px] w-[18px]" /> },
+      { id: 'settings', label: isEn ? 'Settings' : 'Pengaturan', icon: <Settings className="h-[18px] w-[18px]" /> },
     ],
     [isEn],
   );
 
+  // Real progress ratio for right-rail radial ring (FPS vs target FPS when connected, or 100% standby ready)
+  const targetFps = session.videoFps || 30;
+  const ringPercent =
+    session.status === 'connected'
+      ? Math.min(100, Math.round(((stats.fps || 0) / Math.max(1, targetFps)) * 100))
+      : devices.length > 0
+        ? 100
+        : 25;
+  const ringCircumference = 2 * Math.PI * 34;
+  const ringOffset = ringCircumference * (1 - ringPercent / 100);
+
+  const isBusyConnecting =
+    session.status === 'connected' || session.status === 'connecting' || session.status === 'reconnecting';
+
   return (
     <div
-      className="flex h-screen w-screen overflow-hidden"
+      className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -528,16 +559,18 @@ export default function App() {
       onDragLeave={() => setIsDraggingFile(false)}
       onDrop={handleDropFiles}
     >
-      {/* Left Navigation Rail */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="border-b border-[var(--border-subtle)] px-5 py-4">
-          <h1 className="text-lg font-bold tracking-tight">Moremta</h1>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            {isEn ? 'LAN Remote Controller' : 'Kontrol Remote LAN'}
-          </p>
+      {/* PANE 1: Left Navigation Rail (Pure White, 1px hairline divider) */}
+      <aside className="flex w-[224px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-sidebar)] px-5 py-6">
+        {/* Brand Header */}
+        <div className="mb-8 flex items-center gap-2.5 px-1">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)]">
+            <MonitorSmartphone className="h-[18px] w-[18px]" aria-hidden="true" />
+          </div>
+          <span className="text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">Moremta</span>
         </div>
 
-        <nav className="flex flex-1 flex-col gap-1 p-3" aria-label="Navigasi Utama">
+        {/* Primary Navigation Stack (active = accent icon + bold accent text, no heavy box) */}
+        <nav className="flex flex-col gap-1.5" aria-label="Navigasi Utama">
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -545,15 +578,18 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`tactile-press flex items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-sm font-medium ${
+                className={`flex items-center justify-between rounded-xl px-2.5 py-2.5 text-left text-[14px] transition-colors ${
                   active
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                    ? 'font-semibold text-[var(--accent)]'
+                    : 'font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <span>{item.label}</span>
+                <span className="flex items-center gap-3">
+                  <span aria-hidden="true">{item.icon}</span>
+                  <span>{item.label}</span>
+                </span>
                 {item.id === 'files' && session.transfers.length > 0 && (
-                  <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 text-[11px] font-semibold text-white">
+                  <span className="tabular-nums rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
                     {session.transfers.length}
                   </span>
                 )}
@@ -562,186 +598,395 @@ export default function App() {
           })}
         </nav>
 
-        <div className="border-t border-[var(--border-subtle)] p-4 text-xs text-[var(--text-secondary)]">
-          <div className="font-semibold text-[var(--text-primary)]">
-            {persisted?.settings.deviceName || 'Windows PC'}
+        {/* Secondary Group: Perangkat di LAN */}
+        <div className="mt-8 flex-1 overflow-y-auto airy-scroll">
+          <div className="mb-3 flex items-center justify-between px-2.5">
+            <span className="text-[12px] font-medium text-[var(--ink-muted)]">
+              {isEn ? 'LAN Devices' : 'Perangkat di LAN'}
+            </span>
+            <button
+              type="button"
+              onClick={() => api?.scanLan()}
+              aria-label="Pindai LAN"
+              className="text-[var(--ink-muted)] transition-colors hover:text-[var(--accent)]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
           </div>
-          <div className="mt-1 font-mono">IP: {localIp}</div>
-          <div className="font-mono">
-            ID: {persisted ? formatId9(persisted.deviceId9) : '---'}
-          </div>
-          <div className="mt-2 flex items-center gap-1.5">
-            <span
-              className="inline-block h-2 w-2 rounded-full"
-              style={{
-                backgroundColor:
-                  session.status === 'connected'
-                    ? 'var(--success)'
-                    : session.status === 'error'
-                      ? 'var(--danger)'
-                      : '#94a3b8',
+
+          {devices.length === 0 ? (
+            <p className="px-2.5 text-[12px] text-[var(--ink-muted)]">
+              {isEn ? 'Waiting for Android Host...' : 'Mencari HP di Wi-Fi sama...'}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {devices.map((dev) => (
+                <button
+                  key={`${dev.id}-${dev.ip}`}
+                  type="button"
+                  disabled={dev.busy}
+                  onClick={() => {
+                    setTab('remote');
+                    setTargetIdInput(formatId9(dev.id));
+                    api?.connect({ ip: dev.ip, port: dev.port, connectMethod: 'id', targetId: dev.id });
+                  }}
+                  className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
+                >
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
+                    {dev.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-secondary)]">
+                    {dev.name}
+                  </span>
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: dev.busy ? '#f59e0b' : 'var(--success)' }}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Utility Anchor (Outlined Capsule Button) */}
+        <div className="pt-4">
+          {isBusyConnecting ? (
+            <button
+              type="button"
+              onClick={() => api?.disconnect()}
+              className="btn-capsule-outline flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-semibold text-[var(--danger)]"
+            >
+              <span>{isEn ? 'Disconnect' : 'Putuskan Sesi'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                api?.scanLan();
+                showToast(isEn ? 'Scanning local Wi-Fi...' : 'Memindai perangkat di LAN...');
               }}
-            />
-            <span>{session.status === 'connected' ? session.hostName : isEn ? 'Standby' : 'Siaga'}</span>
-          </div>
+              className="btn-capsule-outline flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-semibold"
+            >
+              <Radio className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              <span>{isEn ? 'Scan LAN' : 'Pindai LAN'}</span>
+            </button>
+          )}
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="relative flex flex-1 flex-col overflow-hidden">
+      {/* PANE 2: Center Main Workspace */}
+      <main className="airy-scroll relative flex flex-1 flex-col overflow-y-auto px-7 py-6">
         {toast && (
           <div
             role="status"
-            className="toast-enter surface-card fixed right-5 top-5 z-50 rounded-xl px-4 py-2.5 text-sm shadow-lg"
+            className="modal-enter workspace-panel fixed right-6 top-6 z-50 border border-[var(--border-hairline)] px-4 py-2.5 text-[13px] font-medium text-[var(--ink-primary)]"
           >
             {toast}
           </div>
         )}
 
         {isDraggingFile && (
-          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-black/40">
-            <div className="surface-card rounded-xl px-8 py-6 text-center">
-              <p className="text-base font-semibold">
+          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-[#0F1D3A]/25 backdrop-blur-xs">
+            <div className="workspace-panel px-8 py-6 text-center">
+              <p className="text-[15px] font-semibold text-[var(--ink-primary)]">
                 {isEn ? 'Drop files to send to Android Host' : 'Lepaskan file untuk dikirim ke HP Android'}
               </p>
             </div>
           </div>
         )}
 
+        {/* Top Header Row: Title + Pill 9-Digit ID Connect Search Bar */}
+        <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-[24px] font-bold text-[var(--ink-primary)]">
+              {tab === 'remote'
+                ? session.status === 'connected'
+                  ? session.hostName
+                  : isEn
+                    ? 'Remote Workspace'
+                    : 'Ruang Kontrol Remote'
+                : tab === 'files'
+                  ? isEn
+                    ? 'File Transfer'
+                    : 'Transfer File'
+                  : tab === 'history'
+                    ? isEn
+                      ? 'History & Trusted'
+                      : 'Riwayat & Kepercayaan'
+                    : isEn
+                      ? 'Settings'
+                      : 'Pengaturan'}
+            </h1>
+            <p className="mt-0.5 text-[13px] text-[var(--ink-muted)]">
+              {session.status === 'connected'
+                ? session.statusText
+                : isEn
+                  ? 'Direct encrypted LAN connection using your phone 9-digit ID.'
+                  : 'Koneksi LAN terenkripsi langsung menggunakan ID 9 digit HP Anda.'}
+            </p>
+          </div>
+
+          {/* Full-Pill 9-Digit ID Quick Connect Bar */}
+          <form onSubmit={handleConnectById} className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2 shadow-xs">
+              <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+              <input
+                ref={idInputRef}
+                type="text"
+                aria-label="ID 9 Digit HP Android"
+                value={targetIdInput}
+                onChange={(e) => setTargetIdInput(e.target.value)}
+                placeholder={isEn ? 'Enter 9-digit ID...' : 'Masukkan ID 9 digit...'}
+                className="tabular-nums w-44 bg-transparent text-[13.5px] font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isResolvingId}
+              className="btn-capsule-primary px-5 py-2.5 text-[13px] font-semibold"
+            >
+              {isResolvingId ? (isEn ? 'Searching...' : 'Mencari...') : isEn ? 'Connect' : 'Hubungkan'}
+            </button>
+          </form>
+        </header>
+
+        {session.errorText && (
+          <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+            {session.errorText}
+          </div>
+        )}
+
         {/* TAB 1: REMOTE */}
         {tab === 'remote' && (
-          <div className="flex flex-1 overflow-hidden">
-            {/* Connection Sidebar */}
-            <section className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-[var(--border-subtle)] p-4">
-              {/* Connect via 9-Digit ID (Single Clean Method) */}
-              <form onSubmit={handleConnectById} className="surface-card flex flex-col gap-3 rounded-xl p-4">
-                <h2 className="text-sm font-semibold">
-                  {isEn ? 'Connect with 9-Digit ID' : 'Sambung dengan ID 9 Digit'}
-                </h2>
-                <div>
-                  <label htmlFor="target-id9" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    {isEn ? 'Android Device ID' : 'ID Perangkat HP Android'}
-                  </label>
-                  <input
-                    id="target-id9"
-                    type="text"
-                    value={targetIdInput}
-                    onChange={(e) => setTargetIdInput(e.target.value)}
-                    placeholder="482 917 305"
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-base font-mono tracking-wider"
-                  />
-                </div>
-                {session.status === 'connected' || session.status === 'connecting' || session.status === 'reconnecting' ? (
-                  <button
-                    type="button"
-                    onClick={() => api?.disconnect()}
-                    className="rounded-lg bg-[var(--danger)] px-4 py-2 text-sm font-semibold text-white"
-                  >
-                    {isEn ? 'Disconnect' : 'Putuskan Koneksi'}
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    disabled={isResolvingId}
-                    className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold"
-                  >
-                    {isResolvingId
-                      ? isEn
-                        ? 'Searching LAN...'
-                        : 'Mencari di LAN...'
-                      : isEn
-                        ? 'Connect by ID'
-                        : 'Hubungkan via ID'}
-                  </button>
-                )}
-              </form>
-
-              {/* LAN Discovery */}
-              <div className="surface-card rounded-xl p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-sm font-semibold">
-                    {isEn ? 'Devices on LAN' : 'Perangkat di LAN'}
+          <div className="flex flex-1 flex-col gap-5">
+            {session.status !== 'connected' ? (
+              <>
+                {/* Action Toolbar Row */}
+                <div className="flex items-center justify-between">
+                  <h2 className="text-[16px] font-semibold text-[var(--accent)]">
+                    {isEn ? 'Quick Overview' : 'Ringkasan Koneksi'}
                   </h2>
                   <button
                     type="button"
                     onClick={() => api?.scanLan()}
-                    className="btn-secondary rounded-md px-2.5 py-1 text-xs font-medium"
+                    className="btn-capsule-outline flex items-center gap-2 px-4 py-1.5 text-[12.5px] font-medium"
                   >
-                    {isEn ? 'Scan' : 'Pindai'}
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isEn ? 'Refresh LAN' : 'Segarkan LAN'}</span>
                   </button>
                 </div>
 
-                {devices.length === 0 ? (
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {isEn
-                      ? 'No devices found yet. Ensure Android Host is running on the same Wi-Fi.'
-                      : 'Belum ada perangkat ditemukan. Pastikan Host Android aktif di Wi-Fi yang sama.'}
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {devices.map((dev) => (
-                      <div
-                        key={`${dev.id}-${dev.ip}`}
-                        className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] p-2.5"
-                      >
-                        <div className="min-w-0 pr-2">
-                          <div className="truncate text-sm font-semibold">{dev.name}</div>
-                          <div className="font-mono text-[11px] text-[var(--text-secondary)]">
-                            {formatId9(dev.id)} • {dev.ip}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={dev.busy || session.status === 'connecting'}
-                          onClick={() =>
-                            api?.connect({
-                              ip: dev.ip,
-                              port: dev.port,
-                              connectMethod: 'id',
-                              targetId: dev.id,
-                            })
-                          }
-                          className="btn-primary shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          {dev.busy ? (isEn ? 'Busy' : 'Sibuk') : isEn ? 'Connect' : 'Sambung'}
-                        </button>
+                {/* Panel 1: 4-Column Category Summary Tiles (ONLY 1 active tile in --accent) */}
+                <section className="workspace-panel p-5">
+                  <h3 className="mb-4 text-[16px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'Quick Actions' : 'Akses Cepat'}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+                    {/* 1 Active Featured Tile (--accent fill + white circle icon badge) */}
+                    <button
+                      type="button"
+                      onClick={() => idInputRef.current?.focus()}
+                      className="workspace-tile-active flex flex-col justify-between p-4 text-left"
+                    >
+                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-full bg-white text-[var(--accent)]">
+                        <Smartphone className="h-5 w-5" aria-hidden="true" />
                       </div>
-                    ))}
+                      <div>
+                        <div className="text-[14px] font-semibold">
+                          {isEn ? 'Connect by ID' : 'Sambung ID'}
+                        </div>
+                        <div className="mt-0.5 text-[12px] opacity-85">
+                          {isEn ? '9-digit LAN ID' : 'Masukkan 9 digit'}
+                        </div>
+                      </div>
+                    </button>
+
+                    {/* Sibling White Tile 2 */}
+                    <button
+                      type="button"
+                      onClick={() => api?.scanLan()}
+                      className="workspace-tile flex flex-col justify-between p-4 text-left"
+                    >
+                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Wifi className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div>
+                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                          {isEn ? 'LAN Devices' : 'Perangkat LAN'}
+                        </div>
+                        <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
+                          {devices.length} {isEn ? 'online' : 'ditemukan'}
+                        </div>
+                      </div>
+                    </button>
+
+                    {/* Sibling White Tile 3 */}
+                    <button
+                      type="button"
+                      onClick={() => setTab('history')}
+                      className="workspace-tile flex flex-col justify-between p-4 text-left"
+                    >
+                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div>
+                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                          {isEn ? 'Trusted Hosts' : 'Tepercaya'}
+                        </div>
+                        <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
+                          {persisted?.trustedHosts.length ?? 0} {isEn ? 'devices' : 'perangkat'}
+                        </div>
+                      </div>
+                    </button>
+
+                    {/* Sibling White Tile 4 */}
+                    <button
+                      type="button"
+                      onClick={() => setTab('files')}
+                      className="workspace-tile flex flex-col justify-between p-4 text-left"
+                    >
+                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Upload className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div>
+                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                          {isEn ? 'File Transfers' : 'Transfer File'}
+                        </div>
+                        <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
+                          {session.transfers.length} {isEn ? 'items' : 'berkas'}
+                        </div>
+                      </div>
+                    </button>
                   </div>
-                )}
-              </div>
-            </section>
+                </section>
 
-            {/* Remote Screen Stage */}
-            <section className="flex flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-              {/* Top Action & Metrics Bar */}
-              <header className="translucent-chrome flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
-                <div className="flex items-center gap-3 text-xs">
-                  <span className="font-semibold text-[var(--text-primary)]">{session.statusText}</span>
-                  {session.viewOnly && (
-                    <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-900">
-                      {isEn ? 'View Only' : 'Lihat Saja'}
-                    </span>
-                  )}
-                  {persisted?.settings.showPerformanceMetrics && session.status === 'connected' && (
-                    <span className="tabular-nums font-mono text-[var(--text-secondary)]">
-                      {stats.width}x{stats.height} • {stats.fps} FPS • {stats.bitrateKbps} kbps •{' '}
-                      {session.pingMs ?? '-'} ms
-                    </span>
-                  )}
-                </div>
+                {/* Panel 2: Airy Clean Data Table of Discovered LAN Devices */}
+                <section className="workspace-panel flex-1 p-5">
+                  <div className="mb-4 flex items-center justify-between">
+                    <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                      {isEn ? 'Available Android Devices' : 'Daftar HP Android di Wi-Fi Lokal'}
+                    </h3>
+                    <span className="text-[12px] text-[var(--ink-muted)]">mDNS & UDP 47801</span>
+                  </div>
 
-                {session.status === 'connected' && (
-                  <div className="flex items-center gap-2">
+                  {devices.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-center">
+                      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                        <Wifi className="h-6 w-6" aria-hidden="true" />
+                      </div>
+                      <p className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                        {isEn ? 'No Android devices detected yet' : 'Belum ada HP Android terdeteksi'}
+                      </p>
+                      <p className="mt-1 max-w-sm text-[13px] text-[var(--ink-muted)]">
+                        {isEn
+                          ? 'Open Moremta on your Android phone on the same Wi-Fi, then click Scan or enter its 9-digit ID above.'
+                          : 'Buka aplikasi Moremta di HP Android pada Wi-Fi yang sama, lalu klik Pindai atau ketik ID 9 digit di atas.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => api?.scanLan()}
+                        className="btn-capsule-primary mt-4 px-5 py-2 text-[13px] font-semibold"
+                      >
+                        {isEn ? 'Scan Network Now' : 'Pindai Jaringan Sekarang'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full border-collapse text-left">
+                        <thead>
+                          <tr className="border-b border-[var(--border-row)] text-[12px] font-medium text-[var(--ink-muted)]">
+                            <th className="pb-3 font-medium">{isEn ? 'Device Name' : 'Nama Perangkat'}</th>
+                            <th className="pb-3 font-medium">ID 9 Digit</th>
+                            <th className="pb-3 font-medium">IP LAN</th>
+                            <th className="pb-3 font-medium">Status</th>
+                            <th className="pb-3 text-right font-medium">{isEn ? 'Action' : 'Aksi'}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {devices.map((dev) => (
+                            <tr
+                              key={`${dev.id}-${dev.ip}`}
+                              className="border-b border-[var(--border-row)] text-[13px] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]"
+                            >
+                              <td className="py-3 font-semibold text-[var(--ink-primary)]">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
+                                    {dev.name.slice(0, 1).toUpperCase()}
+                                  </span>
+                                  <span>{dev.name}</span>
+                                </div>
+                              </td>
+                              <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
+                                {formatId9(dev.id)}
+                              </td>
+                              <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
+                                {dev.ip}:{dev.port}
+                              </td>
+                              <td className="py-3">
+                                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-secondary)]">
+                                  <span
+                                    className="h-2 w-2 rounded-full"
+                                    style={{ backgroundColor: dev.busy ? '#f59e0b' : 'var(--success)' }}
+                                  />
+                                  {dev.busy ? (isEn ? 'Busy' : 'Sibuk') : isEn ? 'Ready' : 'Siap'}
+                                </span>
+                              </td>
+                              <td className="py-3 text-right">
+                                <button
+                                  type="button"
+                                  disabled={dev.busy}
+                                  onClick={() => {
+                                    setTargetIdInput(formatId9(dev.id));
+                                    api?.connect({
+                                      ip: dev.ip,
+                                      port: dev.port,
+                                      connectMethod: 'id',
+                                      targetId: dev.id,
+                                    });
+                                  }}
+                                  className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
+                                >
+                                  {isEn ? 'Connect' : 'Sambung'}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
+              </>
+            ) : (
+              /* LIVE CONNECTED STAGE (Proportional Phone Canvas inside Clean White Panel) */
+              <section className="workspace-panel flex min-h-0 flex-1 flex-col overflow-hidden p-4">
+                {/* Stage Action Toolbar */}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-row)] pb-3">
+                  <div className="flex items-center gap-2.5 text-[12.5px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+                      <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
+                      {session.hostName}
+                    </span>
+                    {session.viewOnly && (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                        {isEn ? 'View Only' : 'Lihat Saja'}
+                      </span>
+                    )}
+                    <span className="tabular-nums text-[var(--ink-muted)]">
+                      {stats.width > 0 ? `${stats.width}x${stats.height}` : `${session.videoWidth}x${session.videoHeight}`} • {stats.fps} FPS • {session.pingMs ?? '-'} ms
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
                     <select
                       aria-label="Preset kualitas video"
                       value={session.videoPreset}
                       onChange={(e) => api?.sendVideoControl({ action: 'set_preset', preset: e.target.value })}
-                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs"
+                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--ink-primary)]"
                     >
-                      <option value="default">1080p (Bawaan)</option>
-                      <option value="balanced">720p (Seimbang)</option>
-                      <option value="data_saver">540p (Hemat Data)</option>
+                      <option value="default">1080p</option>
+                      <option value="balanced">720p</option>
+                      <option value="data_saver">540p</option>
                     </select>
                     <button
                       type="button"
@@ -749,50 +994,42 @@ export default function App() {
                         const r = await api?.sendClipboard();
                         showToast(r?.ok ? `Clipboard dikirim (${r.length} karakter)` : r?.error || 'Gagal');
                       }}
-                      className="btn-secondary rounded-md px-2.5 py-1 text-xs font-medium"
+                      className="btn-capsule-outline flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium"
                     >
-                      {isEn ? 'Send Clipboard' : 'Kirim Clipboard'}
+                      <Clipboard className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Clipboard</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleScreenshot}
-                      className="btn-secondary rounded-md px-2.5 py-1 text-xs font-medium"
+                      className="btn-capsule-outline flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium"
                     >
-                      Screenshot
+                      <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Screenshot</span>
                     </button>
                     <button
                       type="button"
                       onClick={handleToggleRecord}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
-                        isRecording ? 'bg-[var(--danger)] text-white' : 'btn-secondary'
+                      className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold ${
+                        isRecording ? 'bg-[var(--danger)] text-white' : 'btn-capsule-outline'
                       }`}
                     >
-                      {isRecording ? (isEn ? 'Stop Rec' : 'Stop Rekam') : isEn ? 'Record' : 'Rekam'}
+                      <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isRecording ? 'Stop' : isEn ? 'Record' : 'Rekam'}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => api?.pickAndSendFile()}
-                      className="btn-primary rounded-md px-2.5 py-1 text-xs font-medium"
+                      className="btn-capsule-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold"
                     >
-                      {isEn ? 'Send File' : 'Kirim File'}
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Send File' : 'Kirim File'}</span>
                     </button>
                   </div>
-                )}
-              </header>
-
-              {session.errorText && (
-                <div className="border-b border-red-300 bg-red-50 px-4 py-2 text-xs text-red-800 dark:bg-red-950/50 dark:text-red-200">
-                  {session.errorText}
                 </div>
-              )}
 
-              {/* Canvas Viewport — exact phone aspect ratio, never stretched */}
-              <div className="relative flex flex-1 items-center justify-center overflow-hidden p-4">
-                <div
-                  className={`relative flex items-center justify-center ${
-                    session.status === 'connected' ? 'h-full w-full' : 'hidden'
-                  }`}
-                >
+                {/* Exact Aspect-Ratio Phone Viewport */}
+                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[var(--bg-canvas)] p-3">
                   <div
                     className="relative max-h-full max-w-full"
                     style={{
@@ -819,7 +1056,7 @@ export default function App() {
                       onPointerUp={handleCanvasPointerUp}
                       onPointerCancel={handleCanvasPointerCancel}
                       onWheel={handleCanvasWheel}
-                      className="h-full w-full rounded-[24px] border border-[var(--border-subtle)] bg-slate-950 shadow-2xl"
+                      className="h-full w-full rounded-[24px] border border-[var(--border-hairline)] bg-slate-950 shadow-xl"
                     />
                     {livePointer?.active && (
                       <span
@@ -831,23 +1068,8 @@ export default function App() {
                   </div>
                 </div>
 
-                {session.status !== 'connected' && (
-                  <div className="surface-card max-w-md rounded-2xl p-6 text-center">
-                    <h2 className="text-base font-semibold">
-                      {isEn ? 'No Active Screen Session' : 'Belum Ada Sesi Layar Aktif'}
-                    </h2>
-                    <p className="mt-2 text-sm text-[var(--text-secondary)]">
-                      {isEn
-                        ? 'Select a discovered Android phone on the left, or enter its local IP address to begin an encrypted WSS session.'
-                        : 'Pilih HP Android di daftar kiri atau masukkan alamat IP lokal untuk memulai sesi remote terenkripsi (WSS).'}
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {/* Bottom Keyboard + Android Navigation Bar */}
-              {session.status === 'connected' && (
-                <footer className="translucent-chrome flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2.5">
+                {/* Bottom Keyboard + Android Navigation Bar */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-row)] pt-3">
                   <form
                     className="flex flex-1 items-center gap-2"
                     onSubmit={(e) => {
@@ -863,15 +1085,16 @@ export default function App() {
                       disabled={session.viewOnly}
                       value={textDraft}
                       onChange={(e) => setTextDraft(e.target.value)}
-                      placeholder={isEn ? 'Type text to send to Android...' : 'Ketik teks lalu Enter untuk dikirim ke HP...'}
-                      className="w-full max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm"
+                      placeholder={isEn ? 'Type text to send to phone...' : 'Ketik teks lalu Enter untuk dikirim ke HP...'}
+                      className="w-full max-w-md rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-1.5 text-[13px]"
                     />
                     <button
                       type="submit"
                       disabled={session.viewOnly || !textDraft}
-                      className="btn-primary rounded-lg px-3 py-1.5 text-xs font-semibold"
+                      className="btn-capsule-primary flex items-center gap-1.5 px-4 py-1.5 text-[12px] font-semibold"
                     >
-                      {isEn ? 'Send Text' : 'Kirim'}
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Send' : 'Kirim'}</span>
                     </button>
                   </form>
 
@@ -889,80 +1112,77 @@ export default function App() {
                         type="button"
                         disabled={session.viewOnly}
                         onClick={() => api?.sendKey({ kind: 'system', action: btn.action })}
-                        className="btn-secondary rounded-md px-2.5 py-1 text-xs font-medium"
+                        className="btn-capsule-outline px-3 py-1 text-[12px] font-medium"
                       >
                         {btn.label}
                       </button>
                     ))}
                   </div>
-                </footer>
-              )}
-            </section>
+                </div>
+              </section>
+            )}
           </div>
         )}
 
         {/* TAB 2: FILE TRANSFER */}
         {tab === 'files' && (
-          <div className="flex-1 overflow-y-auto p-6">
-            <div className="mx-auto max-w-4xl space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-xl font-bold tracking-tight">
-                    {isEn ? 'Bidirectional File Transfer' : 'Transfer File Dua Arah'}
-                  </h2>
-                  <p className="text-sm text-[var(--text-secondary)]">
-                    {isEn
-                      ? 'Runs over a dedicated /ws/file channel with SHA-256 verification and resume support.'
-                      : 'Berjalan di jalur /ws/file terpisah dengan verifikasi SHA-256 dan dukungan lanjutkan (resume).'}
-                  </p>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => api?.openDownloadDir()}
-                    className="btn-secondary rounded-lg px-3.5 py-2 text-sm font-medium"
-                  >
-                    {isEn ? 'Open Downloads' : 'Buka Folder Unduhan'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={session.status !== 'connected'}
-                    onClick={() => api?.pickAndSendFile()}
-                    className="btn-primary rounded-lg px-3.5 py-2 text-sm font-semibold"
-                  >
-                    {isEn ? 'Select Files to Send' : 'Pilih File untuk Dikirim'}
-                  </button>
-                </div>
+          <div className="flex flex-col gap-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[16px] font-semibold text-[var(--accent)]">
+                {isEn ? 'Dedicated /ws/file Channel' : 'Jalur Transfer Terpisah (/ws/file)'}
+              </h2>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => api?.openDownloadDir()}
+                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-medium"
+                >
+                  {isEn ? 'Open Downloads' : 'Buka Folder Unduhan'}
+                </button>
+                <button
+                  type="button"
+                  disabled={session.status !== 'connected'}
+                  onClick={() => api?.pickAndSendFile()}
+                  className="btn-capsule-primary px-4 py-2 text-[12.5px] font-semibold"
+                >
+                  {isEn ? '+ Send File' : '+ Kirim File'}
+                </button>
               </div>
+            </div>
 
+            <section className="workspace-panel p-5">
               {session.transfers.length === 0 ? (
-                <div className="surface-card rounded-xl p-8 text-center">
-                  <p className="text-sm text-[var(--text-secondary)]">
+                <div className="py-12 text-center">
+                  <p className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'No file transfers yet' : 'Belum ada riwayat transfer file'}
+                  </p>
+                  <p className="mt-1 text-[13px] text-[var(--ink-muted)]">
                     {isEn
-                      ? 'No file transfers yet. Drag and drop any file into this window while connected.'
-                      : 'Belum ada transfer file. Tarik dan lepaskan (drag & drop) file ke jendela ini saat terhubung.'}
+                      ? 'Drag and drop files anywhere in this window while connected.'
+                      : 'Tarik dan lepaskan file ke jendela ini saat terhubung ke HP.'}
                   </p>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="divide-y divide-[var(--border-row)]">
                   {session.transfers.map((item) => {
-                    const pct = item.sizeBytes > 0 ? Math.min(100, Math.round((item.bytesTransferred / item.sizeBytes) * 100)) : 0;
+                    const pct =
+                      item.sizeBytes > 0 ? Math.min(100, Math.round((item.bytesTransferred / item.sizeBytes) * 100)) : 0;
                     return (
-                      <div key={item.transferId} className="surface-card rounded-xl p-4">
-                        <div className="flex items-center justify-between">
-                          <div className="font-semibold text-sm">
+                      <div key={item.transferId} className="py-3.5 first:pt-0 last:pb-0">
+                        <div className="flex items-center justify-between text-[13.5px]">
+                          <span className="font-semibold text-[var(--ink-primary)]">
                             {item.direction === 'incoming' ? '↓ ' : '↑ '}
                             {item.fileName}
-                          </div>
-                          <span className="font-mono text-xs uppercase text-[var(--text-secondary)]">
+                          </span>
+                          <span className="tabular-nums text-[12px] font-medium uppercase text-[var(--ink-muted)]">
                             {item.status} ({pct}%)
                           </span>
                         </div>
-                        <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                          <div className="h-full bg-[var(--accent)] transition-all" style={{ width: `${pct}%` }} />
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]">
+                          <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
                         </div>
-                        <div className="mt-2 flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                          <span className="font-mono">
+                        <div className="mt-1.5 flex items-center justify-between text-[12px] text-[var(--ink-muted)]">
+                          <span className="tabular-nums">
                             {formatBytes(item.bytesTransferred)} / {formatBytes(item.sizeBytes)}
                           </span>
                           {(item.status === 'transferring' || item.status === 'offered') && (
@@ -975,466 +1195,562 @@ export default function App() {
                             </button>
                           )}
                         </div>
-                        {item.errorMessage && <p className="mt-1 text-xs text-[var(--danger)]">{item.errorMessage}</p>}
                       </div>
                     );
                   })}
                 </div>
               )}
-            </div>
+            </section>
           </div>
         )}
 
         {/* TAB 3: HISTORY & TRUSTED HOSTS */}
         {tab === 'history' && (
-          <div className="flex-1 overflow-y-auto p-6">
-            <div className="mx-auto max-w-4xl space-y-6">
-              <div className="surface-card rounded-xl p-5">
-                <h2 className="mb-3 text-base font-bold">
-                  {isEn ? 'Trusted Android Hosts (TOFU)' : 'Perangkat Host Tepercaya (TOFU)'}
-                </h2>
-                {!persisted || persisted.trustedHosts.length === 0 ? (
-                  <p className="text-sm text-[var(--text-secondary)]">
-                    {isEn ? 'No trusted hosts saved yet.' : 'Belum ada perangkat tepercaya.'}
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {persisted.trustedHosts.map((h) => (
-                      <div
-                        key={h.hostUuid}
-                        className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] p-3"
-                      >
-                        <div>
-                          <div className="font-semibold text-sm">{h.hostName}</div>
-                          <div className="font-mono text-xs text-[var(--text-secondary)]">
-                            {h.lastIp}:{h.port} • SHA-256 {h.certFingerprint.slice(0, 20)}...
-                          </div>
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setTab('remote');
-                              api?.connect({ ip: h.lastIp, port: h.port, connectMethod: 'ip' });
-                            }}
-                            className="btn-primary rounded-md px-3 py-1 text-xs font-semibold"
-                          >
-                            {isEn ? 'Connect' : 'Sambung'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const next = await api?.revokeHost(h.hostUuid);
-                              if (next) setPersisted(next);
-                            }}
-                            className="btn-secondary rounded-md px-3 py-1 text-xs font-semibold text-[var(--danger)]"
-                          >
-                            {isEn ? 'Revoke' : 'Cabut'}
-                          </button>
+          <div className="flex flex-col gap-5">
+            <section className="workspace-panel p-5">
+              <h3 className="mb-4 text-[16px] font-semibold text-[var(--ink-primary)]">
+                {isEn ? 'Trusted Android Hosts (TOFU)' : 'Perangkat Tepercaya (TOFU)'}
+              </h3>
+              {!persisted || persisted.trustedHosts.length === 0 ? (
+                <p className="text-[13px] text-[var(--ink-muted)]">
+                  {isEn ? 'No trusted devices yet.' : 'Belum ada perangkat tepercaya.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--border-row)]">
+                  {persisted.trustedHosts.map((h) => (
+                    <div key={h.hostUuid} className="flex items-center justify-between py-3 first:pt-0 last:pb-0">
+                      <div>
+                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">{h.hostName}</div>
+                        <div className="tabular-nums font-mono text-[12px] text-[var(--ink-muted)]">
+                          ID {formatId9(h.hostId)} • {h.lastIp}:{h.port}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="surface-card rounded-xl p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <h2 className="text-base font-bold">{isEn ? 'Connection History' : 'Riwayat Koneksi'}</h2>
-                  {persisted && persisted.history.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const next = await api?.clearHistory();
-                        if (next) setPersisted(next);
-                      }}
-                      className="btn-secondary rounded-md px-3 py-1 text-xs"
-                    >
-                      {isEn ? 'Clear History' : 'Hapus Riwayat'}
-                    </button>
-                  )}
-                </div>
-                {!persisted || persisted.history.length === 0 ? (
-                  <p className="text-sm text-[var(--text-secondary)]">
-                    {isEn ? 'No session history yet.' : 'Belum ada riwayat sesi.'}
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {persisted.history.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] p-3 text-sm"
-                      >
-                        <div>
-                          <div className="font-semibold">{item.hostName}</div>
-                          <div className="font-mono text-xs text-[var(--text-secondary)]">
-                            {item.hostIp}:{item.port} • {item.durationSeconds}s • {item.status}
-                          </div>
-                        </div>
+                      <div className="flex gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             setTab('remote');
-                            api?.connect({ ip: item.hostIp, port: item.port, connectMethod: 'ip' });
+                            api?.connect({ ip: h.lastIp, port: h.port, connectMethod: 'id', targetId: h.hostId });
                           }}
-                          className="btn-secondary rounded-md px-3 py-1 text-xs font-medium"
+                          className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
                         >
-                          {isEn ? 'Reconnect' : 'Sambung Ulang'}
+                          {isEn ? 'Connect' : 'Sambung'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const next = await api?.revokeHost(h.hostUuid);
+                            if (next) setPersisted(next);
+                          }}
+                          className="btn-capsule-outline px-3.5 py-1.5 text-[12px] font-semibold text-[var(--danger)]"
+                        >
+                          {isEn ? 'Revoke' : 'Cabut'}
                         </button>
                       </div>
-                    ))}
-                  </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className="workspace-panel p-5">
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                  {isEn ? 'Recent Sessions' : 'Riwayat Sesi'}
+                </h3>
+                {persisted && persisted.history.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const next = await api?.clearHistory();
+                      if (next) setPersisted(next);
+                    }}
+                    className="btn-capsule-outline px-3.5 py-1 text-[12px] font-medium"
+                  >
+                    {isEn ? 'Clear' : 'Bersihkan'}
+                  </button>
                 )}
               </div>
-            </div>
+              {!persisted || persisted.history.length === 0 ? (
+                <p className="text-[13px] text-[var(--ink-muted)]">
+                  {isEn ? 'No connection history yet.' : 'Belum ada riwayat sesi.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--border-row)]">
+                  {persisted.history.map((item) => (
+                    <div key={item.id} className="flex items-center justify-between py-3 text-[13px] first:pt-0 last:pb-0">
+                      <div>
+                        <div className="font-semibold text-[var(--ink-primary)]">{item.hostName}</div>
+                        <div className="tabular-nums font-mono text-[12px] text-[var(--ink-muted)]">
+                          {item.hostIp}:{item.port} • {item.durationSeconds}s • {item.status}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab('remote');
+                          api?.connect({ ip: item.hostIp, port: item.port, connectMethod: 'id', targetId: item.hostId });
+                        }}
+                        className="btn-capsule-outline px-3.5 py-1 text-[12px] font-medium"
+                      >
+                        {isEn ? 'Reconnect' : 'Sambung Ulang'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         )}
 
-        {/* TAB 4: 7 MENU PENGATURAN + DIAGNOSA + WIZARD FIREWALL */}
+        {/* TAB 4: 7 MENU PENGATURAN */}
         {tab === 'settings' && persisted && (
-          <div className="flex-1 overflow-y-auto p-6">
-            <div className="mx-auto max-w-4xl space-y-5">
-              <h2 className="text-xl font-bold tracking-tight">
-                {isEn ? 'Settings & Diagnostics' : 'Pengaturan & Diagnosa'}
-              </h2>
-
-              {/* 1. Umum */}
-              <div className="surface-card space-y-3 rounded-xl p-5">
-                <h3 className="text-sm font-bold text-[var(--accent)]">1. {isEn ? 'General' : 'Umum'}</h3>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  <div>
-                    <label htmlFor="pc-name" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                      {isEn ? 'PC Name' : 'Nama Perangkat'}
-                    </label>
-                    <input
-                      id="pc-name"
-                      type="text"
-                      value={persisted.settings.deviceName}
-                      onChange={(e) => updateSetting({ deviceName: e.target.value })}
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="lang-select" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                      {isEn ? 'Language' : 'Bahasa'}
-                    </label>
-                    <select
-                      id="lang-select"
-                      value={persisted.settings.language}
-                      onChange={(e) => updateSetting({ language: e.target.value as 'id' | 'en' })}
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-                    >
-                      <option value="id">Bahasa Indonesia</option>
-                      <option value="en">English</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="theme-select" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                      {isEn ? 'Theme' : 'Tema'}
-                    </label>
-                    <select
-                      id="theme-select"
-                      value={persisted.settings.theme}
-                      onChange={(e) => updateSetting({ theme: e.target.value as 'light' | 'dark' | 'system' })}
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-                    >
-                      <option value="light">{isEn ? 'Light' : 'Terang'}</option>
-                      <option value="dark">{isEn ? 'Dark' : 'Gelap'}</option>
-                      <option value="system">{isEn ? 'Follow System' : 'Ikuti Sistem'}</option>
-                    </select>
-                  </div>
-                  <label className="flex items-center gap-2 self-end pb-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.minimizeToTray}
-                      onChange={(e) => updateSetting({ minimizeToTray: e.target.checked })}
-                    />
-                    <span>{isEn ? 'Minimize to System Tray on close' : 'Perkecil ke System Tray saat ditutup'}</span>
+          <div className="flex flex-col gap-5">
+            <section className="workspace-panel space-y-4 p-5">
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">1. {isEn ? 'General' : 'Umum'}</h3>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label htmlFor="pc-name" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                    {isEn ? 'PC Name' : 'Nama Perangkat'}
                   </label>
+                  <input
+                    id="pc-name"
+                    type="text"
+                    value={persisted.settings.deviceName}
+                    onChange={(e) => updateSetting({ deviceName: e.target.value })}
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                  />
                 </div>
+                <div>
+                  <label htmlFor="lang-select" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                    {isEn ? 'Language' : 'Bahasa'}
+                  </label>
+                  <select
+                    id="lang-select"
+                    value={persisted.settings.language}
+                    onChange={(e) => updateSetting({ language: e.target.value as 'id' | 'en' })}
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                  >
+                    <option value="id">Bahasa Indonesia</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="theme-select" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                    {isEn ? 'Theme' : 'Tema'}
+                  </label>
+                  <select
+                    id="theme-select"
+                    value={persisted.settings.theme}
+                    onChange={(e) => updateSetting({ theme: e.target.value as 'light' | 'dark' | 'system' })}
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                  >
+                    <option value="light">{isEn ? 'Light (Default)' : 'Terang (Bawaan)'}</option>
+                    <option value="dark">{isEn ? 'Dark' : 'Gelap'}</option>
+                    <option value="system">{isEn ? 'System' : 'Ikuti Sistem'}</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-2.5 self-end pb-2 text-[13.5px] text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={persisted.settings.minimizeToTray}
+                    onChange={(e) => updateSetting({ minimizeToTray: e.target.checked })}
+                  />
+                  <span>{isEn ? 'Minimize to System Tray' : 'Perkecil ke System Tray saat ditutup'}</span>
+                </label>
               </div>
+            </section>
 
-              {/* 2. Keamanan */}
-              <div className="surface-card space-y-2.5 rounded-xl p-5">
-                <h3 className="text-sm font-bold text-[var(--accent)]">2. {isEn ? 'Security' : 'Keamanan'}</h3>
-                <label className="flex items-center gap-2 text-sm">
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <section className="workspace-panel space-y-3 p-5">
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">2. {isEn ? 'Security' : 'Keamanan'}</h3>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
                     checked={persisted.settings.requireSasFirstPair}
                     onChange={(e) => updateSetting({ requireSasFirstPair: e.target.checked })}
                   />
-                  <span>{isEn ? 'Verify 6-digit SAS code on first pairing (Anti-MITM)' : 'Verifikasi kode SAS 6 digit saat pairing pertama (Anti-MITM)'}</span>
+                  <span>Verifikasi SAS 6 digit saat pairing pertama</span>
                 </label>
-                <label className="flex items-center gap-2 text-sm">
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
                     checked={persisted.settings.viewOnlyDefault}
                     onChange={(e) => updateSetting({ viewOnlyDefault: e.target.checked })}
                   />
-                  <span>{isEn ? 'Start sessions in View-Only mode by default' : 'Mulai sesi dalam Mode Lihat Saja secara default'}</span>
+                  <span>Mulai sesi dalam Mode Lihat Saja</span>
                 </label>
-              </div>
+              </section>
 
-              {/* 3. Tampilan & Video + 4. Kontrol & Input */}
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                <div className="surface-card space-y-3 rounded-xl p-5">
-                  <h3 className="text-sm font-bold text-[var(--accent)]">3. {isEn ? 'Display & Video' : 'Tampilan & Video'}</h3>
-                  <select
-                    aria-label="Preset video default"
-                    value={persisted.settings.videoPreset}
-                    onChange={(e) => updateSetting({ videoPreset: e.target.value as 'default' | 'balanced' | 'data_saver' })}
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
-                  >
-                    <option value="default">1080p (Bawaan)</option>
-                    <option value="balanced">720p (Seimbang)</option>
-                    <option value="data_saver">540p (Hemat Data)</option>
-                  </select>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.showPerformanceMetrics}
-                      onChange={(e) => updateSetting({ showPerformanceMetrics: e.target.checked })}
-                    />
-                    <span>{isEn ? 'Show FPS, Bitrate, and Ping metrics' : 'Tampilkan metrik FPS, Bitrate & Ping'}</span>
-                  </label>
-                </div>
-
-                <div className="surface-card space-y-3 rounded-xl p-5">
-                  <h3 className="text-sm font-bold text-[var(--accent)]">4. {isEn ? 'Control & Input' : 'Kontrol & Input'}</h3>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.enableKeyboardShortcuts}
-                      onChange={(e) => updateSetting({ enableKeyboardShortcuts: e.target.checked })}
-                    />
-                    <span>{isEn ? 'Keyboard shortcuts (Alt+Left Back, Alt+H Home, Alt+R Recents)' : 'Pintasan keyboard (Alt+Kiri Back, Alt+H Home, Alt+R Recents)'}</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* 5. Jaringan + 6. Transfer File */}
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                <div className="surface-card space-y-2.5 rounded-xl p-5">
-                  <h3 className="text-sm font-bold text-[var(--accent)]">5. {isEn ? 'Network' : 'Jaringan'}</h3>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.autoReconnect}
-                      onChange={(e) => updateSetting({ autoReconnect: e.target.checked })}
-                    />
-                    <span>{isEn ? 'Auto-reconnect on unexpected drop' : 'Sambung ulang otomatis saat terputus'}</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.enableUdpFallback}
-                      onChange={(e) => updateSetting({ enableUdpFallback: e.target.checked })}
-                    />
-                    <span>UDP Broadcast Fallback (Port 47801)</span>
-                  </label>
-                </div>
-
-                <div className="surface-card space-y-2.5 rounded-xl p-5">
-                  <h3 className="text-sm font-bold text-[var(--accent)]">6. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
-                  <div className="truncate font-mono text-xs text-[var(--text-secondary)]">
-                    {persisted.settings.downloadDir}
-                  </div>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.autoAcceptFilesFromTrusted}
-                      onChange={(e) => updateSetting({ autoAcceptFilesFromTrusted: e.target.checked })}
-                    />
-                    <span>{isEn ? 'Auto-accept incoming files' : 'Terima otomatis file masuk'}</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* 7. Diagnosa & Wizard Windows Firewall */}
-              <div className="surface-card space-y-3 rounded-xl p-5">
-                <h3 className="text-sm font-bold text-[var(--accent)]">
-                  7. {isEn ? 'Diagnostics, Firewall Wizard & About' : 'Diagnosa, Wizard Firewall & Tentang'}
-                </h3>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await api?.diagnoseNetwork(undefined, Number(manualPort) || DEFAULT_PORT);
-                      if (res) setDiagResult(res);
-                    }}
-                    className="btn-primary rounded-lg px-3.5 py-2 text-xs font-semibold"
-                  >
-                    {isEn ? 'Run Network Diagnostics' : 'Jalankan Diagnosa Jaringan'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const r = await api?.configureFirewall();
-                      showToast(r?.ok ? 'Aturan Windows Firewall berhasil ditambahkan.' : `Gagal: ${r?.error || 'dibatalkan'}`);
-                    }}
-                    className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-semibold"
-                  >
-                    {isEn ? 'Windows Firewall Wizard (TCP 47800 / UDP 47801)' : 'Wizard Windows Firewall (TCP 47800 / UDP 47801)'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api?.exportLogs();
-                      showToast(isEn ? 'Safe logs copied to clipboard' : 'Log aman disalin ke clipboard');
-                    }}
-                    className="btn-secondary rounded-lg px-3.5 py-2 text-xs font-semibold"
-                  >
-                    {isEn ? 'Copy Safe Logs' : 'Salin Log Aman'}
-                  </button>
-                </div>
-                {diagResult && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 font-mono text-xs">
-                    <div>IP LAN Utama: {diagResult.localIp}</div>
-                    <div>Adapter Aktif: {diagResult.interfaces.map((i) => `${i.name} (${i.address})`).join(', ') || '-'}</div>
-                    {diagResult.tcpReachable !== null && (
-                      <div>Tes TCP Target: {diagResult.tcpReachable ? 'TERJANGKAU' : 'TIDAK TERJANGKAU (cek Wi-Fi/Firewall)'}</div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* MODAL: SAS 6 DIGIT & AUTH (Fase 2) */}
-        {session.status === 'awaiting_auth' && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
-            <div className="modal-enter surface-card w-full max-w-md space-y-4 rounded-2xl p-6">
-              <h2 className="text-lg font-bold">
-                {isEn ? `Authenticate with ${session.hostName}` : `Verifikasi ${session.hostName}`}
-              </h2>
-              {session.requireSas && (
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-center">
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    {isEn ? 'Confirm this 6-digit SAS code matches the phone screen:' : 'Pastikan kode SAS 6 digit ini sama dengan layar HP:'}
-                  </p>
-                  <div className="mt-1 font-mono text-3xl font-bold tracking-widest text-[var(--accent)]">
-                    {session.sasCode}
-                  </div>
-                </div>
-              )}
-
-              {session.supportedAuthModes.includes('password') && (
-                <div>
-                  <label htmlFor="auth-pwd" className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    Password Host
-                  </label>
+              <section className="workspace-panel space-y-3 p-5">
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'Video & Input' : 'Video & Input'}</h3>
+                <select
+                  aria-label="Preset video default"
+                  value={persisted.settings.videoPreset}
+                  onChange={(e) => updateSetting({ videoPreset: e.target.value as 'default' | 'balanced' | 'data_saver' })}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px]"
+                >
+                  <option value="default">1080p (Bawaan)</option>
+                  <option value="balanced">720p (Seimbang)</option>
+                  <option value="data_saver">540p (Hemat Data)</option>
+                </select>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
-                    id="auth-pwd"
-                    type="password"
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Minimal 8 karakter"
-                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
+                    type="checkbox"
+                    checked={persisted.settings.enableKeyboardShortcuts}
+                    onChange={(e) => updateSetting({ enableKeyboardShortcuts: e.target.checked })}
                   />
-                </div>
-              )}
-
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={rememberDevice}
-                  onChange={(e) => setRememberDevice(e.target.checked)}
-                />
-                <span>{isEn ? 'Remember this device' : 'Ingat perangkat ini'}</span>
-              </label>
-
-              {session.errorText && <p className="text-xs text-[var(--danger)]">{session.errorText}</p>}
-
-              <div className="flex flex-wrap justify-end gap-2">
-                <button type="button" onClick={() => api?.disconnect()} className="btn-secondary rounded-lg px-3 py-2 text-sm">
-                  {isEn ? 'Cancel' : 'Batal'}
-                </button>
-                {session.supportedAuthModes.includes('accept_reject') && (
-                  <button
-                    type="button"
-                    onClick={() => api?.submitAuth({ mode: 'accept_reject', password: null, rememberDevice })}
-                    className="btn-secondary rounded-lg px-3 py-2 text-sm font-semibold"
-                  >
-                    {isEn ? 'Request Accept on Phone' : 'Minta Terima di HP'}
-                  </button>
-                )}
-                {session.supportedAuthModes.includes('password') && (
-                  <button
-                    type="button"
-                    onClick={() => api?.submitAuth({ mode: 'password', password: authPassword, rememberDevice })}
-                    className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold"
-                  >
-                    {isEn ? 'Sign In' : 'Masuk Password'}
-                  </button>
-                )}
-              </div>
+                  <span>Pintasan keyboard (Alt+Kiri, Alt+H, Alt+R)</span>
+                </label>
+              </section>
             </div>
-          </div>
-        )}
 
-        {/* MODAL: TOFU MISMATCH WARNING */}
-        {session.tofuMismatch && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-            <div className="modal-enter surface-card w-full max-w-md space-y-4 rounded-2xl border-2 border-[var(--danger)] p-6">
-              <h2 className="text-lg font-bold text-[var(--danger)]">
-                {isEn ? 'Security Warning: TLS Certificate Changed' : 'Peringatan Keamanan: Sertifikat TLS Berubah'}
-              </h2>
-              <p className="text-sm">{session.errorText}</p>
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => api?.disconnect()} className="btn-secondary rounded-lg px-3 py-2 text-sm">
-                  {isEn ? 'Close' : 'Tutup'}
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <section className="workspace-panel space-y-3 p-5">
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'Network' : 'Jaringan'}</h3>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={persisted.settings.autoReconnect}
+                    onChange={(e) => updateSetting({ autoReconnect: e.target.checked })}
+                  />
+                  <span>Sambung ulang otomatis saat terputus</span>
+                </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={persisted.settings.enableUdpFallback}
+                    onChange={(e) => updateSetting({ enableUdpFallback: e.target.checked })}
+                  />
+                  <span>UDP Broadcast Fallback (Port 47801)</span>
+                </label>
+              </section>
+
+              <section className="workspace-panel space-y-3 p-5">
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">5. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
+                <div className="truncate font-mono text-[12px] text-[var(--ink-muted)]">
+                  {persisted.settings.downloadDir}
+                </div>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={persisted.settings.autoAcceptFilesFromTrusted}
+                    onChange={(e) => updateSetting({ autoAcceptFilesFromTrusted: e.target.checked })}
+                  />
+                  <span>Terima otomatis file masuk</span>
+                </label>
+              </section>
+            </div>
+
+            <section className="workspace-panel space-y-3 p-5">
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">
+                6. {isEn ? 'Diagnostics & Windows Firewall' : 'Diagnosa & Wizard Firewall'}
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await api?.diagnoseNetwork(undefined, Number(manualPort) || DEFAULT_PORT);
+                    if (res) setDiagResult(res);
+                  }}
+                  className="btn-capsule-primary px-4 py-2 text-[12.5px] font-semibold"
+                >
+                  {isEn ? 'Run Diagnostics' : 'Jalankan Diagnosa'}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    if (session.hostUuid) {
-                      const next = await api?.revokeHost(session.hostUuid);
-                      if (next) setPersisted(next);
-                    }
-                    api?.disconnect();
+                    const r = await api?.configureFirewall();
+                    showToast(r?.ok ? 'Aturan Windows Firewall berhasil ditambahkan.' : `Gagal: ${r?.error || 'dibatalkan'}`);
                   }}
-                  className="rounded-lg bg-[var(--danger)] px-4 py-2 text-sm font-semibold text-white"
+                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-medium"
                 >
-                  {isEn ? 'Revoke Old Trust' : 'Cabut Kepercayaan Lama'}
+                  Wizard Firewall (TCP 47800 / UDP 47801)
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api?.exportLogs();
+                    showToast(isEn ? 'Safe logs copied' : 'Log aman disalin ke clipboard');
+                  }}
+                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-medium"
+                >
+                  {isEn ? 'Copy Safe Logs' : 'Salin Log Aman'}
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* MODAL: INCOMING FILE OFFER */}
-        {session.pendingIncomingOffer && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true">
-            <div className="modal-enter surface-card w-full max-w-md space-y-4 rounded-2xl p-6">
-              <h2 className="text-lg font-bold">{isEn ? 'Incoming File Offer' : 'Terima File dari HP?'}</h2>
-              <div className="text-sm">
-                <div className="font-semibold">{session.pendingIncomingOffer.fileName}</div>
-                <div className="font-mono text-xs text-[var(--text-secondary)]">
-                  {formatBytes(session.pendingIncomingOffer.sizeBytes)} • SHA-256:{' '}
-                  {session.pendingIncomingOffer.sha256.slice(0, 16)}...
+              {diagResult && (
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-[12px] text-[var(--ink-secondary)]">
+                  <div>IP LAN Utama: {diagResult.localIp}</div>
+                  <div>Adapter: {diagResult.interfaces.map((i) => `${i.name} (${i.address})`).join(', ') || '-'}</div>
                 </div>
-              </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => api?.respondFileOffer(session.pendingIncomingOffer!.transferId, false)}
-                  className="btn-secondary rounded-lg px-3 py-2 text-sm"
-                >
-                  {isEn ? 'Decline' : 'Tolak'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => api?.respondFileOffer(session.pendingIncomingOffer!.transferId, true)}
-                  className="btn-primary rounded-lg px-4 py-2 text-sm font-semibold"
-                >
-                  {isEn ? 'Accept & Verify SHA-256' : 'Terima & Verifikasi'}
-                </button>
-              </div>
-            </div>
+              )}
+            </section>
           </div>
         )}
       </main>
+
+      {/* PANE 3: Right Inspector / Summary Rail (296px, hidden on narrow screens) */}
+      <aside className="airy-scroll hidden w-[296px] shrink-0 flex-col gap-5 overflow-y-auto py-6 pr-6 xl:flex">
+        {/* Card 1: PC Identity, Radial Ring & Compact Accent Callout Banner */}
+        <section className="workspace-panel p-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[15px] font-bold text-[var(--accent)]">
+              {(persisted?.settings.deviceName || 'PC').slice(0, 2).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="truncate text-[14px] font-semibold text-[var(--ink-primary)]">
+                {persisted?.settings.deviceName || 'Windows PC'}
+              </div>
+              <div className="tabular-nums truncate font-mono text-[12px] text-[var(--ink-muted)]">
+                IP {localIp}
+              </div>
+            </div>
+          </div>
+
+          {/* Radial Donut Progress Ring + Real Status Metric */}
+          <div className="my-5 flex items-center gap-4">
+            <div className="relative flex h-20 w-20 shrink-0 items-center justify-center">
+              <svg className="h-20 w-20 -rotate-90" viewBox="0 0 80 80" aria-hidden="true">
+                <circle
+                  cx="40"
+                  cy="40"
+                  r="34"
+                  fill="none"
+                  stroke="var(--accent-soft)"
+                  strokeWidth="7"
+                />
+                <circle
+                  cx="40"
+                  cy="40"
+                  r="34"
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="7"
+                  strokeLinecap="round"
+                  strokeDasharray={ringCircumference}
+                  strokeDashoffset={ringOffset}
+                />
+              </svg>
+              <span className="tabular-nums absolute text-[15px] font-bold text-[var(--ink-primary)]">
+                {session.status === 'connected' ? `${stats.fps}f` : `${devices.length}`}
+              </span>
+            </div>
+            <div>
+              <div className="text-[12px] font-medium text-[var(--ink-muted)]">
+                {session.status === 'connected' ? 'Status Sesi' : 'Status LAN'}
+              </div>
+              <div className="text-[20px] font-bold text-[var(--ink-primary)]">
+                {session.status === 'connected' ? 'Aktif' : 'Siaga'}
+              </div>
+              <div className="tabular-nums font-mono text-[11.5px] text-[var(--ink-muted)]">
+                ID {persisted ? formatId9(persisted.deviceId9) : '---'}
+              </div>
+            </div>
+          </div>
+
+          {/* Compact --accent Callout Banner with Pure White Pill Button */}
+          <div className="flex items-center justify-between gap-3 rounded-[14px] bg-[var(--accent)] p-4 text-[var(--accent-fg)]">
+            <div className="text-[12.5px] leading-snug font-medium">
+              {session.status === 'connected'
+                ? isEn
+                  ? 'Send files directly over /ws/file'
+                  : 'Kirim file cepat lewat /ws/file'
+                : isEn
+                  ? 'Allow LAN ports in Firewall'
+                  : 'Buka port LAN di Firewall'}
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                if (session.status === 'connected') {
+                  await api?.pickAndSendFile();
+                } else {
+                  const r = await api?.configureFirewall();
+                  showToast(r?.ok ? 'Firewall dikonfigurasi.' : r?.error || 'Dibatalkan');
+                }
+              }}
+              className="shrink-0 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[var(--accent)] transition-transform active:scale-95"
+            >
+              {session.status === 'connected' ? (isEn ? 'Send' : 'Kirim') : isEn ? 'Setup' : 'Atur'}
+            </button>
+          </div>
+        </section>
+
+        {/* Card 2: Breakdown Details Card (Real Live Metrics) */}
+        <section className="workspace-panel p-5">
+          <h3 className="mb-3 text-[16px] font-semibold text-[var(--ink-primary)]">
+            {isEn ? 'Session Telemetry' : 'Detail Sesi'}
+          </h3>
+          <div className="divide-y divide-[var(--border-row)]">
+            {[
+              {
+                icon: <Activity className="h-4 w-4" />,
+                title: 'Ping RTT',
+                sub: isEn ? 'Local Wi-Fi latency' : 'Latensi jaringan LAN',
+                value: session.pingMs !== null ? `${session.pingMs} ms` : '-',
+              },
+              {
+                icon: <MonitorSmartphone className="h-4 w-4" />,
+                title: isEn ? 'Resolution' : 'Resolusi',
+                sub: session.videoPreset,
+                value: stats.width > 0 ? `${stats.width}x${stats.height}` : '-',
+              },
+              {
+                icon: <Wifi className="h-4 w-4" />,
+                title: 'Bitrate',
+                sub: 'H.264 Annex B',
+                value: stats.bitrateKbps > 0 ? `${stats.bitrateKbps} kbps` : '-',
+              },
+              {
+                icon: <Lock className="h-4 w-4" />,
+                title: isEn ? 'Encryption' : 'Enkripsi',
+                sub: 'TOFU + SAS 6-digit',
+                value: 'TLS WSS',
+              },
+            ].map((row) => (
+              <div key={row.title} className="flex items-center justify-between py-3 first:pt-1 last:pb-0">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
+                    {row.icon}
+                  </span>
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{row.title}</div>
+                    <div className="text-[11.5px] text-[var(--ink-muted)]">{row.sub}</div>
+                  </div>
+                </div>
+                <span className="tabular-nums text-[13px] font-bold text-[var(--ink-primary)]">{row.value}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      </aside>
+
+      {/* MODAL: SAS 6 DIGIT & AUTH */}
+      {session.status === 'awaiting_auth' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/40 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
+            <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">
+              {isEn ? `Verify ${session.hostName}` : `Verifikasi ${session.hostName}`}
+            </h2>
+            {session.requireSas && (
+              <div className="rounded-2xl bg-[var(--bg-canvas)] p-4 text-center">
+                <p className="text-[12px] text-[var(--ink-muted)]">
+                  {isEn ? 'Confirm this 6-digit SAS code matches your phone:' : 'Pastikan kode SAS 6 digit ini sama dengan di HP:'}
+                </p>
+                <div className="tabular-nums mt-1 font-mono text-[30px] font-bold tracking-widest text-[var(--accent)]">
+                  {session.sasCode}
+                </div>
+              </div>
+            )}
+            {session.supportedAuthModes.includes('password') && (
+              <div>
+                <label htmlFor="auth-pwd" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                  Password Host
+                </label>
+                <input
+                  id="auth-pwd"
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="Minimal 8 karakter"
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                />
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
+              <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} />
+              <span>{isEn ? 'Remember this device' : 'Ingat perangkat ini'}</span>
+            </label>
+            {session.errorText && <p className="text-[12px] text-[var(--danger)]">{session.errorText}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" onClick={() => api?.disconnect()} className="btn-capsule-outline px-4 py-2 text-[13px] font-medium">
+                {isEn ? 'Cancel' : 'Batal'}
+              </button>
+              {session.supportedAuthModes.includes('accept_reject') && (
+                <button
+                  type="button"
+                  onClick={() => api?.submitAuth({ mode: 'accept_reject', password: null, rememberDevice })}
+                  className="btn-capsule-primary px-4 py-2 text-[13px] font-semibold"
+                >
+                  {isEn ? 'Request Accept on Phone' : 'Minta Terima di HP'}
+                </button>
+              )}
+              {session.supportedAuthModes.includes('password') && (
+                <button
+                  type="button"
+                  onClick={() => api?.submitAuth({ mode: 'password', password: authPassword, rememberDevice })}
+                  className="btn-capsule-primary px-4 py-2 text-[13px] font-semibold"
+                >
+                  {isEn ? 'Sign In' : 'Masuk Password'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: TOFU MISMATCH WARNING */}
+      {session.tofuMismatch && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 border-2 border-[var(--danger)] p-6">
+            <h2 className="text-[18px] font-bold text-[var(--danger)]">
+              {isEn ? 'Security Warning: Certificate Changed' : 'Peringatan Keamanan: Sertifikat Berubah'}
+            </h2>
+            <p className="text-[13.5px] text-[var(--ink-secondary)]">{session.errorText}</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => api?.disconnect()} className="btn-capsule-outline px-4 py-2 text-[13px]">
+                {isEn ? 'Close' : 'Tutup'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (session.hostUuid) {
+                    const next = await api?.revokeHost(session.hostUuid);
+                    if (next) setPersisted(next);
+                  }
+                  api?.disconnect();
+                }}
+                className="rounded-full bg-[var(--danger)] px-4 py-2 text-[13px] font-semibold text-white"
+              >
+                {isEn ? 'Revoke Old Trust' : 'Cabut Kepercayaan Lama'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: INCOMING FILE OFFER */}
+      {session.pendingIncomingOffer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/40 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
+            <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">
+              {isEn ? 'Incoming File Offer' : 'Terima File dari HP?'}
+            </h2>
+            <div className="text-[13.5px]">
+              <div className="font-semibold text-[var(--ink-primary)]">{session.pendingIncomingOffer.fileName}</div>
+              <div className="tabular-nums font-mono text-[12px] text-[var(--ink-muted)]">
+                {formatBytes(session.pendingIncomingOffer.sizeBytes)} • SHA-256: {session.pendingIncomingOffer.sha256.slice(0, 16)}...
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => api?.respondFileOffer(session.pendingIncomingOffer!.transferId, false)}
+                className="btn-capsule-outline px-4 py-2 text-[13px]"
+              >
+                {isEn ? 'Decline' : 'Tolak'}
+              </button>
+              <button
+                type="button"
+                onClick={() => api?.respondFileOffer(session.pendingIncomingOffer!.transferId, true)}
+                className="btn-capsule-primary px-4 py-2 text-[13px] font-semibold"
+              >
+                {isEn ? 'Accept & Verify' : 'Terima & Verifikasi'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
