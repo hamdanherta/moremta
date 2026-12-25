@@ -367,7 +367,8 @@ private fun MoremtaMainApp(
         }
     }
 
-    // Jika controller masuk otomatis via Password tanpa Terima/Tolak, langsung minta izin layar Android 1x
+    // Mode langsung pribadi: koneksi masuk langsung tersambung tanpa modal Terima/Tolak.
+    // Hanya dialog sistem Android (MediaProjection) yang muncul bila Aksesibilitas belum aktif.
     LaunchedEffect(hostState.needsAutoScreenCapture) {
         if (hostState.needsAutoScreenCapture && !HostSessionManager.isCaptureAttached) {
             val pm = context.getSystemService(MediaProjectionManager::class.java)
@@ -375,58 +376,6 @@ private fun MoremtaMainApp(
                 projectionLauncher.launch(pm.createScreenCaptureIntent())
             }
         }
-    }
-
-    // Popup Terima/Tolak Koneksi Masuk
-    hostState.pendingAuth?.let { prompt ->
-        AlertDialog(
-            onDismissRequest = { HostRuntimeState.respondAuth(false) },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            icon = { Icon(Icons.Default.Security, contentDescription = null) },
-            title = { Text(if (isEn) "Incoming Request" else "Permintaan Koneksi", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${prompt.clientName} (${prompt.clientIp})", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (prompt.requireSas) {
-                        Text(
-                            text = if (isEn) "Verify 6-digit SAS code:" else "Cocokkan kode SAS 6 digit:",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            text = CryptoUtils.formatSasCode(prompt.sasCode),
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    shape = RoundedCornerShape(999.dp),
-                    onClick = {
-                        if (HostSessionManager.isCaptureAttached) {
-                            HostRuntimeState.respondAuth(true)
-                        } else {
-                            val pm = context.getSystemService(MediaProjectionManager::class.java)
-                            if (pm != null) {
-                                projectionLauncher.launch(pm.createScreenCaptureIntent())
-                            } else {
-                                HostRuntimeState.respondAuth(true)
-                            }
-                        }
-                    },
-                ) {
-                    Text(if (isEn) "Accept" else "Terima")
-                }
-            },
-            dismissButton = {
-                OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = { HostRuntimeState.respondAuth(false) }) {
-                    Text(if (isEn) "Decline" else "Tolak")
-                }
-            },
-        )
     }
 
     // Popup Terima/Tolak File Masuk
@@ -1202,9 +1151,6 @@ private fun ControllerMonochromeScreen(
     onDisconnect: () -> Unit,
 ) {
     var targetIdDraft by remember { mutableStateOf(TextFieldValue("")) }
-    var authPassword by remember { mutableStateOf("") }
-    var showAuthPassword by remember { mutableStateOf(false) }
-    var rememberDevice by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var showChatDialog by remember { mutableStateOf(false) }
@@ -1824,57 +1770,6 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        if (controllerState.status == ControllerConnStatus.AWAITING_SAS_OR_AUTH) {
-            TactileCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Verifikasi ${controllerState.hostName}", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    if (controllerState.requireSas) {
-                        Text(
-                            controllerState.sasCode,
-                            fontSize = 28.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    if (controllerState.supportedModes.contains("password")) {
-                        OutlinedTextField(
-                            value = authPassword,
-                            onValueChange = { authPassword = it },
-                            label = { Text("Password Host") },
-                            visualTransformation = if (showAuthPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showAuthPassword = !showAuthPassword }) {
-                                    Icon(
-                                        if (showAuthPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (showAuthPassword) "Sembunyikan" else "Lihat",
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(checked = rememberDevice, onCheckedChange = { rememberDevice = it })
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (isEn) "Remember device" else "Ingat perangkat ini")
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (controllerState.supportedModes.contains("accept_reject")) {
-                            Button(shape = RoundedCornerShape(999.dp), onClick = { onSubmitAuth("accept_reject", null, rememberDevice) }) {
-                                Text(if (isEn) "Request Accept" else "Minta Terima")
-                            }
-                        }
-                        if (controllerState.supportedModes.contains("password")) {
-                            OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = { onSubmitAuth("password", authPassword, rememberDevice) }) {
-                                Text("Password")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         // Perangkat Tersimpan (bukan deteksi otomatis — bisa ganti nama & hapus!)
         var ctrlRenameTarget by remember { mutableStateOf<SavedDevice?>(null) }
         var ctrlRenameDraft by remember { mutableStateOf("") }
@@ -2147,9 +2042,6 @@ private fun SettingsMonochromeScreen(
     val s = appState.settings
     var nameDraft by remember(s.deviceName) { mutableStateOf(s.deviceName) }
     var folderDraft by remember(s.downloadSubfolder) { mutableStateOf(s.downloadSubfolder) }
-    var newPassword by remember { mutableStateOf("") }
-    var showNewPassword by remember { mutableStateOf(false) }
-    var hasPwd by remember { mutableStateOf(passwordStore.hasPassword()) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
 
@@ -2230,57 +2122,8 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 3. Keamanan
-        SettingsGroupCard(if (isEn) "3. Security" else "3. Keamanan") {
-            SettingSwitchRow(if (isEn) "Require Accept/Reject" else "Wajib Konfirmasi Terima/Tolak", s.requireAcceptReject) { v ->
-                onUpdateSettings { it.copy(requireAcceptReject = v) }
-            }
-            SettingSwitchRow(
-                if (isEn) "Auto-approve with Password (skip Accept)" else "Password benar langsung masuk (tanpa Terima)",
-                s.passwordAutoApprove,
-            ) { v ->
-                onUpdateSettings { it.copy(passwordAutoApprove = v) }
-            }
-            OutlinedTextField(
-                value = newPassword,
-                onValueChange = { newPassword = it },
-                label = { Text(if (isEn) "Password (min 8 chars)" else "Password Host (min 8 karakter)") },
-                visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showNewPassword = !showNewPassword }) {
-                        Icon(
-                            if (showNewPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (showNewPassword) "Sembunyikan" else "Lihat",
-                        )
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    enabled = newPassword.length >= 8,
-                    shape = RoundedCornerShape(999.dp),
-                    onClick = {
-                        passwordStore.setPassword(newPassword)
-                        hasPwd = true
-                        newPassword = ""
-                        onUpdateSettings { it.copy(passwordEnabled = true) }
-                        Toast.makeText(context, "Password tersimpan aman (Keystore)", Toast.LENGTH_SHORT).show()
-                    },
-                ) { Text(if (isEn) "Save Password" else "Simpan Password") }
-                if (hasPwd) {
-                    OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = {
-                        passwordStore.clearPassword()
-                        hasPwd = false
-                        onUpdateSettings { it.copy(passwordEnabled = false) }
-                    }) { Text(if (isEn) "Remove" else "Hapus") }
-                }
-            }
-        }
-
-        // 4. Kualitas, Kelancaran & Folder File (1 pengaturan tunggal, rapi tanpa tombol teknis yang tidak perlu)
-        SettingsGroupCard(if (isEn) "4. Quality, Smoothness & Files" else "4. Kualitas, Kelancaran & File") {
+        // 3. Kualitas, Kelancaran & Folder File (1 pengaturan tunggal, rapi tanpa tombol teknis yang tidak perlu)
+        SettingsGroupCard(if (isEn) "3. Quality, Smoothness & Files" else "3. Kualitas, Kelancaran & File") {
             Text(
                 if (isEn) "Single setting for image quality, speed & smoothness" else "Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran",
                 fontSize = 12.5.sp,
@@ -2339,8 +2182,8 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 5. Pembaruan Aplikasi (GitHub Release) — Tombol khusus warna Hijau
-        SettingsGroupCard(if (isEn) "5. App Updates (GitHub)" else "5. Pembaruan Aplikasi (GitHub)") {
+        // 4. Pembaruan Aplikasi (GitHub Release) — Tombol khusus warna Hijau
+        SettingsGroupCard(if (isEn) "4. App Updates (GitHub)" else "4. Pembaruan Aplikasi (GitHub)") {
             Text("Versi saat ini: v${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(
                 enabled = !checkingUpdate,
@@ -2393,8 +2236,8 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 6. Wizard Izin & Diagnosa
-        SettingsGroupCard(if (isEn) "6. Permissions & Diagnostics" else "6. Wizard Izin & Diagnosa") {
+        // 5. Wizard Izin & Diagnosa
+        SettingsGroupCard(if (isEn) "5. Permissions & Diagnostics" else "5. Wizard Izin & Diagnosa") {
             PermissionRow(if (isEn) "Accessibility Service" else "Layanan Aksesibilitas", a11yActive) {
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }

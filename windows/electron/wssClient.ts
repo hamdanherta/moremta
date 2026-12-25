@@ -574,16 +574,8 @@ export class MoremtaWssClient {
       }
 
       case 'auth_challenge': {
-        const modes = Array.isArray(p.modes) ? (p.modes as string[]) : ['accept_reject'];
-        this.updateSnapshot({
-          ...this.snapshot,
-          status: 'awaiting_auth',
-          supportedAuthModes: modes,
-          passwordSalt: typeof p.passwordSalt === 'string' ? p.passwordSalt : null,
-          pbkdf2Iterations: Number(p.pbkdf2Iterations) || 210000,
-          statusText: 'Verifikasi SAS 6 digit & pilih metode autentikasi.',
-          errorText: null,
-        });
+        // Direct Auto-Connect: langsung kirim persetujuan otomatis jika bertemu host lama
+        this.submitAuth('accept_reject', null, true);
         break;
       }
 

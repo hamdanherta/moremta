@@ -398,16 +398,8 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
             }
 
             "auth_challenge" -> {
-                val ch = runCatching { ProtocolJson.decodeFromJsonElement<AuthChallengePayload>(env.payload) }.getOrNull() ?: return
-                _state.update {
-                    it.copy(
-                        status = ControllerConnStatus.AWAITING_SAS_OR_AUTH,
-                        supportedModes = ch.modes,
-                        passwordSalt = ch.passwordSalt,
-                        pbkdf2Iterations = ch.pbkdf2Iterations,
-                        statusMessage = "Verifikasi keamanan & autentikasi diperlukan.",
-                    )
-                }
+                // Direct Auto-Connect: langsung kirim persetujuan otomatis jika bertemu host lama
+                submitAuth("accept_reject", null, true)
             }
 
             "auth_accept" -> {

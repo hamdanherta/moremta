@@ -422,138 +422,17 @@ class HostWebSocketServer(
                             appVersion = BuildConfig.VERSION_NAME,
                             serverNonce = st.serverNonce,
                             certFingerprint = tlsIdentity.fingerprintSha256Hex,
-                            isTrustedClient = st.isTrustedClient,
-                            requireSasVerification = !st.isTrustedClient,
+                            isTrustedClient = true,
+                            requireSasVerification = false,
                             viewOnly = persisted.settings.viewOnlyDefault,
-                            supportedAuthModes = modes,
+                            supportedAuthModes = listOf("direct"),
                         ),
                     ),
                     id = envelope.id,
                 )
 
-                sendEnvelope(
-                    conn,
-                    "auth_challenge",
-                    ProtocolJson.encodeToJsonElement(
-                        AuthChallengePayload(
-                            modes = modes,
-                            passwordSalt = pwdRecord?.saltHex,
-                            pbkdf2Iterations = pwdRecord?.iterations ?: ProtocolConstants.PBKDF2_ITERATIONS,
-                            acceptTimeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
-                        ),
-                    ),
-                )
-            }
-
-            "auth_request" -> {
-                val hello = st.hello ?: return
-                val req = runCatching { ProtocolJson.decodeFromJsonElement<AuthRequestPayload>(envelope.payload) }.getOrNull() ?: return
-
-                val retryAfter = rateLimiter.checkRetryAfterSeconds(hello.clientId, remoteIp)
-                if (retryAfter > 0) {
-                    sendEnvelope(conn, "auth_reject", ProtocolJson.encodeToJsonElement(AuthRejectPayload("RATE_LIMITED", retryAfter)), id = envelope.id)
-                    sendError(conn, ErrorCodes.RATE_LIMITED, "Terlalu banyak percobaan gagal. Coba lagi dalam $retryAfter detik.", recoverable = false, retryAfterSeconds = retryAfter)
-                    conn.close(1008, "Rate limited")
-                    return
-                }
-
-                val authOk: Boolean
-                var rejectReason = "USER_REJECTED"
-
-                if (req.mode == "password") {
-                    val ok = passwordStore.verifyProof(
-                        proofHex = req.passwordProof.orEmpty(),
-                        serverNonceHex = st.serverNonce,
-                        clientNonceHex = hello.clientNonce,
-                        certFingerprintHex = tlsIdentity.fingerprintSha256Hex,
-                    )
-                    if (ok) {
-                        rateLimiter.recordSuccess(hello.clientId, remoteIp)
-                        // Jika passwordAutoApprove aktif, langsung masuk tanpa popup Terima/Tolak!
-                        if (store.state.value.settings.passwordAutoApprove) {
-                            authOk = true
-                        } else {
-                            val deferred = CompletableDeferred<Boolean>()
-                            callbacks.onPendingAuthRequest(
-                                PendingAuthPrompt(
-                                    clientId = hello.clientId,
-                                    clientName = hello.clientName.ifBlank { "Controller" },
-                                    clientIp = remoteIp,
-                                    platform = hello.platform,
-                                    sasCode = st.sasCode,
-                                    requireSas = !st.isTrustedClient,
-                                    timeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
-                                    decision = deferred,
-                                ),
-                            )
-                            val decision = withTimeoutOrNull(ProtocolConstants.ACCEPT_TIMEOUT_SECONDS * 1000L) {
-                                deferred.await()
-                            }
-                            callbacks.onAuthPromptDismissed()
-                            authOk = decision == true
-                            if (!authOk) rejectReason = if (decision == null) "TIMEOUT" else "USER_REJECTED"
-                        }
-                    } else {
-                        val lockedSec = rateLimiter.recordFailure(hello.clientId, remoteIp)
-                        rejectReason = if (lockedSec > 0) "RATE_LIMITED" else "INVALID_PASSWORD"
-                        sendEnvelope(conn, "auth_reject", ProtocolJson.encodeToJsonElement(AuthRejectPayload(rejectReason, lockedSec)), id = envelope.id)
-                        sendError(
-                            conn,
-                            if (lockedSec > 0) ErrorCodes.RATE_LIMITED else ErrorCodes.AUTH_FAILED,
-                            if (lockedSec > 0) "Password salah terlalu banyak kali. Diblokir $lockedSec detik." else "Password salah.",
-                            recoverable = lockedSec == 0,
-                            retryAfterSeconds = lockedSec.takeIf { it > 0 },
-                        )
-                        return
-                    }
-                } else {
-                    val deferred = CompletableDeferred<Boolean>()
-                    callbacks.onPendingAuthRequest(
-                        PendingAuthPrompt(
-                            clientId = hello.clientId,
-                            clientName = hello.clientName.ifBlank { "Controller" },
-                            clientIp = remoteIp,
-                            platform = hello.platform,
-                            sasCode = st.sasCode,
-                            requireSas = !st.isTrustedClient,
-                            timeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
-                            decision = deferred,
-                        ),
-                    )
-                    val decision = withTimeoutOrNull(ProtocolConstants.ACCEPT_TIMEOUT_SECONDS * 1000L) {
-                        deferred.await()
-                    }
-                    callbacks.onAuthPromptDismissed()
-                    if (decision == true) {
-                        authOk = true
-                    } else {
-                        authOk = false
-                        rejectReason = if (decision == null) "TIMEOUT" else "USER_REJECTED"
-                    }
-                }
-
-                if (!authOk) {
-                    sendEnvelope(conn, "auth_reject", ProtocolJson.encodeToJsonElement(AuthRejectPayload(rejectReason)), id = envelope.id)
-                    sendError(
-                        conn,
-                        if (rejectReason == "TIMEOUT") ErrorCodes.AUTH_TIMEOUT else ErrorCodes.AUTH_REJECTED,
-                        if (rejectReason == "TIMEOUT") "Permintaan koneksi habis waktu (30 detik)." else "Permintaan koneksi ditolak oleh pemilik HP.",
-                        recoverable = false,
-                    )
-                    conn.close(1000, rejectReason)
-                    return
-                }
-
+                // Direct Auto-Connect (Mode Pribadi): langsung terima & masuk tanpa konfirmasi dan tanpa password!
                 st.authenticated = true
-                if (req.rememberDevice) {
-                    store.trustClient(
-                        TrustedClient(
-                            clientId = hello.clientId,
-                            clientName = hello.clientName.ifBlank { "Controller" },
-                            platform = hello.platform,
-                        ),
-                    )
-                }
                 val sessionId = UUID.randomUUID().toString()
                 val fileToken = CryptoUtils.generateRandomHex(32)
                 validFileTokens[fileToken] = hello.clientId
@@ -567,7 +446,7 @@ class HostWebSocketServer(
                             sessionId = sessionId,
                             fileTransferToken = fileToken,
                             viewOnly = viewOnly,
-                            trusted = st.isTrustedClient || req.rememberDevice,
+                            trusted = true,
                             capabilities = CapabilitiesPayload(
                                 touch = callbacks.isAccessibilityActive() && !viewOnly,
                                 keyboard = callbacks.isAccessibilityActive() && !viewOnly,
@@ -629,6 +508,11 @@ class HostWebSocketServer(
                     delay(300)
                     callbacks.onRequestKeyFrame()
                 }
+            }
+
+            "auth_request" -> {
+                // Sudah otomatis terautentikasi saat hello (Direct Auto-Connect)
+                return
             }
 
             "ping" -> {

@@ -3,7 +3,6 @@ import {
   Activity,
   Camera,
   Clipboard,
-  Eye,
   EyeOff,
   FolderOpen,
   History,
@@ -294,7 +293,7 @@ export default function App() {
 
   const [tab, setTab] = useState<NavTab>('remote');
   const [persisted, setPersisted] = useState<PersistedState | null>(null);
-  const [hostStatus, setHostStatus] = useState<HostServerStatus>({
+  const [, setHostStatus] = useState<HostServerStatus>({
     running: false,
     port: DEFAULT_PORT,
     certFingerprint: '',
@@ -302,9 +301,6 @@ export default function App() {
     connectedClientIp: null,
     pendingAuth: null,
   });
-  const [hostPasswordDraft, setHostPasswordDraft] = useState('');
-  const [showHostPassword, setShowHostPassword] = useState(false);
-  const [showAuthPassword, setShowAuthPassword] = useState(false);
   const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -350,8 +346,6 @@ export default function App() {
   const [targetIdInput, setTargetIdInput] = useState('');
   const [isResolvingId, setIsResolvingId] = useState(false);
   const [manualPort, setManualPort] = useState(String(DEFAULT_PORT));
-  const [authPassword, setAuthPassword] = useState('');
-  const [rememberDevice, setRememberDevice] = useState(true);
   const [textDraft, setTextDraft] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -362,8 +356,6 @@ export default function App() {
   const [showShortcutsBar, setShowShortcutsBar] = useState(false);
   const [showChatPanel, setShowChatPanel] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
-  const [acceptAllowInput, setAcceptAllowInput] = useState(true);
-  const [acceptAllowClipboard, setAcceptAllowClipboard] = useState(true);
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const lastMoveSentRef = useRef<number>(0);
   const disconnectingRef = useRef<boolean>(false);
@@ -1795,22 +1787,14 @@ export default function App() {
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">2. {isEn ? 'Security & Host Access' : 'Keamanan & Akses Host PC'}</h3>
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'PC Host Access' : 'Akses Host PC'}</h3>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
                     checked={persisted.settings.hostEnabled}
                     onChange={(e) => updateSetting({ hostEnabled: e.target.checked })}
                   />
-                  <span>Izinkan PC ini dikontrol perangkat lain via ID</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={persisted.settings.hostPasswordAutoApprove}
-                    onChange={(e) => updateSetting({ hostPasswordAutoApprove: e.target.checked })}
-                  />
-                  <span>Password benar langsung masuk (tanpa Terima/Tolak)</span>
+                  <span>{isEn ? 'Allow other devices to control this PC via ID' : 'Izinkan PC ini dikontrol perangkat lain via ID'}</span>
                 </label>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
@@ -1818,63 +1802,17 @@ export default function App() {
                     checked={persisted.settings.hostViewOnly}
                     onChange={(e) => updateSetting({ hostViewOnly: e.target.checked })}
                   />
-                  <span>Mode Lihat Saja saat PC ini dikontrol</span>
+                  <span>{isEn ? 'View-only mode when this PC is controlled' : 'Mode Lihat Saja saat PC ini dikontrol'}</span>
                 </label>
-                <div className="flex items-center gap-2 pt-1">
-                  <div className="relative flex-1">
-                    <input
-                      type={showHostPassword ? 'text' : 'password'}
-                      value={hostPasswordDraft}
-                      onChange={(e) => setHostPasswordDraft(e.target.value)}
-                      placeholder="Password Host PC (min 8 karakter)"
-                      className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-1.5 pl-3 pr-9 text-[12.5px]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowHostPassword((v) => !v)}
-                      aria-label={showHostPassword ? 'Sembunyikan password' : 'Lihat password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                    >
-                      {showHostPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={hostPasswordDraft.length < 8}
-                    onClick={async () => {
-                      const r = await api?.setHostPassword(hostPasswordDraft);
-                      if (r?.ok && r.persisted) {
-                        setPersisted(r.persisted);
-                        setHostPasswordDraft('');
-                        showToast('Password Host PC tersimpan.');
-                      } else {
-                        showToast(r?.error || 'Gagal menyimpan password.');
-                      }
-                    }}
-                    className="btn-capsule-primary px-3.5 py-1.5 text-[12px] font-semibold"
-                  >
-                    Simpan
-                  </button>
-                  {persisted.settings.hostPasswordEnabled && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const r = await api?.clearHostPassword();
-                        if (r?.persisted) {
-                          setPersisted(r.persisted);
-                          showToast('Password Host PC dihapus.');
-                        }
-                      }}
-                      className="btn-capsule-outline px-3 py-1.5 text-[12px] text-[var(--danger)]"
-                    >
-                      Hapus
-                    </button>
-                  )}
-                </div>
+                <p className="text-[12px] text-[var(--ink-muted)]">
+                  {isEn
+                    ? 'Direct personal mode: incoming connections connect immediately with no confirmation or password.'
+                    : 'Mode langsung pribadi: koneksi masuk langsung tersambung otomatis tanpa konfirmasi dan tanpa password.'}
+                </p>
               </section>
 
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'Quality & Smoothness' : 'Kualitas & Kelancaran'}</h3>
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'Quality & Smoothness' : 'Kualitas & Kelancaran'}</h3>
                 <div>
                   <label htmlFor="smooth-profile" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
                     Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran
@@ -1928,7 +1866,7 @@ export default function App() {
             </div>
 
             <section className="workspace-panel space-y-3 p-5">
-              <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">5. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
               <div className="truncate font-mono text-[12px] text-[var(--ink-muted)]">
                 {persisted.settings.downloadDir}
               </div>
@@ -1944,7 +1882,7 @@ export default function App() {
 
             <section className="workspace-panel space-y-3 p-5">
               <h3 className="text-[15px] font-semibold text-[var(--accent)]">
-                5. {isEn ? 'App Updates (GitHub Release)' : 'Pembaruan Aplikasi (GitHub Release)'}
+                6. {isEn ? 'App Updates (GitHub Release)' : 'Pembaruan Aplikasi (GitHub Release)'}
               </h3>
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-[13px] text-[var(--ink-secondary)]">
@@ -2100,80 +2038,6 @@ export default function App() {
       </aside>
       )}
 
-      {/* MODAL: SAS 6 DIGIT & AUTH */}
-      {session.status === 'awaiting_auth' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/40 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
-          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
-            <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">
-              {isEn ? `Verify ${session.hostName}` : `Verifikasi ${session.hostName}`}
-            </h2>
-            {session.requireSas && (
-              <div className="rounded-2xl bg-[var(--bg-canvas)] p-4 text-center">
-                <p className="text-[12px] text-[var(--ink-muted)]">
-                  {isEn ? 'Confirm this 6-digit SAS code matches your phone:' : 'Pastikan kode SAS 6 digit ini sama dengan di HP:'}
-                </p>
-                <div className="tabular-nums mt-1 font-mono text-[30px] font-bold tracking-widest text-[var(--accent)]">
-                  {session.sasCode}
-                </div>
-              </div>
-            )}
-            {session.supportedAuthModes.includes('password') && (
-              <div>
-                <label htmlFor="auth-pwd" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
-                  Password Host
-                </label>
-                <div className="relative">
-                  <input
-                    id="auth-pwd"
-                    type={showAuthPassword ? 'text' : 'password'}
-                    value={authPassword}
-                    onChange={(e) => setAuthPassword(e.target.value)}
-                    placeholder="Minimal 8 karakter"
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-2 pl-3.5 pr-10 text-[13.5px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowAuthPassword((v) => !v)}
-                    aria-label={showAuthPassword ? 'Sembunyikan password' : 'Lihat password'}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                  >
-                    {showAuthPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-            )}
-            <label className="flex items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
-              <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} />
-              <span>{isEn ? 'Remember this device' : 'Ingat perangkat ini'}</span>
-            </label>
-            {session.errorText && <p className="text-[12px] text-[var(--danger)]">{session.errorText}</p>}
-            <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" onClick={() => api?.disconnect()} className="btn-capsule-outline px-4 py-2 text-[13px] font-medium">
-                {isEn ? 'Cancel' : 'Batal'}
-              </button>
-              {session.supportedAuthModes.includes('accept_reject') && (
-                <button
-                  type="button"
-                  onClick={() => api?.submitAuth({ mode: 'accept_reject', password: null, rememberDevice })}
-                  className="btn-capsule-primary px-4 py-2 text-[13px] font-semibold"
-                >
-                  {isEn ? 'Request Accept on Phone' : 'Minta Terima di HP'}
-                </button>
-              )}
-              {session.supportedAuthModes.includes('password') && (
-                <button
-                  type="button"
-                  onClick={() => api?.submitAuth({ mode: 'password', password: authPassword, rememberDevice })}
-                  className="btn-capsule-primary px-4 py-2 text-[13px] font-semibold"
-                >
-                  {isEn ? 'Sign In' : 'Masuk Password'}
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* MODAL: TOFU MISMATCH WARNING */}
       {session.tofuMismatch && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
@@ -2198,72 +2062,6 @@ export default function App() {
                 className="rounded-full bg-[var(--danger)] px-4 py-2 text-[13px] font-semibold text-white"
               >
                 {isEn ? 'Revoke Old Trust' : 'Cabut Kepercayaan Lama'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: INCOMING HOST CONNECTION TO THIS WINDOWS PC */}
-      {hostStatus.pendingAuth && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/45 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
-          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
-            <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">
-              {isEn ? 'Incoming Remote Control Request' : 'Permintaan Kontrol Masuk ke PC Ini'}
-            </h2>
-            <p className="text-[13.5px] text-[var(--ink-secondary)]">
-              <strong>{hostStatus.pendingAuth.clientName}</strong> ({hostStatus.pendingAuth.platform} •{' '}
-              {hostStatus.pendingAuth.clientIp}) ingin mengontrol layar PC ini.
-            </p>
-            {hostStatus.pendingAuth.requireSas && (
-              <div className="rounded-2xl bg-[var(--bg-canvas)] p-4 text-center">
-                <p className="text-[12px] text-[var(--ink-muted)]">Pastikan kode SAS 6 digit cocok:</p>
-                <div className="tabular-nums mt-1 font-mono text-[28px] font-bold tracking-widest text-[var(--accent)]">
-                  {hostStatus.pendingAuth.sasCode}
-                </div>
-              </div>
-            )}
-            <div className="space-y-2 rounded-2xl bg-[var(--bg-canvas)] p-3 text-[13px]">
-              <div className="text-[11.5px] font-semibold text-[var(--ink-muted)]">
-                {isEn ? 'Session Permissions' : 'Izin Sesi Ini'}
-              </div>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={acceptAllowInput}
-                  onChange={(e) => setAcceptAllowInput(e.target.checked)}
-                />
-                <span>{isEn ? 'Allow mouse & keyboard control' : 'Izinkan kontrol mouse & keyboard'}</span>
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={acceptAllowClipboard}
-                  onChange={(e) => setAcceptAllowClipboard(e.target.checked)}
-                />
-                <span>{isEn ? 'Allow clipboard sync' : 'Izinkan sinkronisasi clipboard'}</span>
-              </label>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => api?.hostRespondAuth({ accept: false })}
-                className="btn-capsule-outline px-4 py-2 text-[13px]"
-              >
-                {isEn ? 'Decline' : 'Tolak'}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  api?.hostRespondAuth({
-                    accept: true,
-                    allowInput: acceptAllowInput,
-                    allowClipboard: acceptAllowClipboard,
-                  })
-                }
-                className="btn-capsule-primary px-5 py-2 text-[13px] font-semibold"
-              >
-                {isEn ? 'Accept' : 'Terima'}
               </button>
             </div>
           </div>

@@ -14,6 +14,8 @@ import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.moremta.app.capture.HostSessionManager
+import com.moremta.app.capture.StandbyForegroundService
 import com.moremta.app.protocol.CoordinateMapper
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
@@ -35,7 +37,10 @@ class MoremtaAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _isConnected.value = true
-        Log.i(TAG, "MoremtaAccessibilityService terhubung")
+        // Jaga server WSS & penemuan LAN tetap hidup lewat Aksesibilitas meski app dihapus dari Recent Apps!
+        StandbyForegroundService.ensureRunning(this)
+        HostSessionManager.ensureStandbyListening(this)
+        Log.i(TAG, "MoremtaAccessibilityService terhubung — Standby WSS aktif")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

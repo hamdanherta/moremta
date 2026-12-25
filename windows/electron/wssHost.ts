@@ -5,7 +5,7 @@ import path from 'node:path';
 import { BrowserWindow, desktopCapturer, powerSaveBlocker, screen } from 'electron';
 import selfsigned from 'selfsigned';
 import WebSocket, { WebSocketServer } from 'ws';
-import { computeSasCode, formatSasCode, generateRandomHex, sha256Hex } from './crypto';
+import { generateRandomHex, sha256Hex } from './crypto';
 import { NetworkSmoothProfile, WindowsStore } from './store';
 import { WindowsInputInjector } from './windowsInput';
 import {
@@ -218,12 +218,8 @@ export class WindowsWssHost {
     }
 
     let authenticated = false;
-    let clientId = '';
     let clientName = 'Remote';
-    let clientPlatform = 'android';
-    let clientNonce = '';
     let serverNonce = '';
-    let sasCode = '';
 
     ws.on('message', async (raw, isBinary) => {
       if (isBinary) return;
@@ -242,21 +238,10 @@ export class WindowsWssHost {
       const p = env.payload || {};
       switch (env.type) {
         case 'hello': {
-          clientId = String(p.clientId || '');
           clientName = String(p.clientName || 'Remote Controller');
-          clientPlatform = String(p.platform || 'android');
-          clientNonce = String(p.clientNonce || generateRandomHex(32));
           serverNonce = generateRandomHex(32);
-          sasCode = formatSasCode(computeSasCode(this.certFp, clientNonce, serverNonce));
 
           const persisted = this.store.getState();
-          const hasPwd = Boolean(persisted.settings.hostPasswordEnabled && persisted.hostPassword);
-          const modes: string[] = [];
-          if (persisted.settings.hostRequireAcceptReject || !hasPwd) modes.push('accept_reject');
-          if (hasPwd) modes.push('password');
-
-          const isTrusted = this.store.isClientTrusted(clientId);
-
           this.sendJson(
             ws,
             'hello_ack',
@@ -265,84 +250,22 @@ export class WindowsWssHost {
               hostId: persisted.deviceId9,
               hostName: persisted.settings.deviceName,
               platform: 'windows',
-              appVersion: '1.8.0',
+              appVersion: '2.3.0',
               serverNonce,
               certFingerprint: this.certFp,
-              isTrustedClient: isTrusted,
-              requireSasVerification: !isTrusted,
+              isTrustedClient: true,
+              requireSasVerification: false,
               viewOnly: persisted.settings.hostViewOnly,
-              supportedAuthModes: modes,
+              supportedAuthModes: ['direct'],
             },
             env.id,
           );
 
-          this.sendJson(ws, 'auth_challenge', {
-            modes,
-            passwordSalt: hasPwd ? persisted.hostPassword!.saltHex : null,
-            pbkdf2Iterations: hasPwd ? persisted.hostPassword!.iterations : 210_000,
-            acceptTimeoutSeconds: 60,
-          });
-          break;
-        }
-
-        case 'auth_request': {
-          const mode = String(p.mode || 'accept_reject');
-          const remember = Boolean(p.rememberDevice);
-          const persisted = this.store.getState();
-          let approved = false;
-          let allowInput = !persisted.settings.hostViewOnly;
-          let allowClipboard = true;
-          let rejectReason = 'USER_REJECTED';
-
-          if (mode === 'password') {
-            const proof = String(p.passwordProof || '');
-            const valid = this.store.verifyHostPasswordProof(proof, serverNonce, clientNonce, this.certFp);
-            if (!valid) {
-              this.sendJson(ws, 'auth_reject', { reason: 'INVALID_PASSWORD', retryAfterSeconds: 0 }, env.id);
-              return;
-            }
-            if (persisted.settings.hostPasswordAutoApprove) {
-              approved = true;
-            } else {
-              const dec = await this.requestUserApproval({
-                clientId,
-                clientName,
-                clientIp: cleanIp,
-                platform: clientPlatform,
-                sasCode,
-                requireSas: !this.store.isClientTrusted(clientId),
-              });
-              approved = dec.accepted;
-              allowInput = dec.allowInput && !persisted.settings.hostViewOnly;
-              allowClipboard = dec.allowClipboard;
-            }
-          } else {
-            const dec = await this.requestUserApproval({
-              clientId,
-              clientName,
-              clientIp: cleanIp,
-              platform: clientPlatform,
-              sasCode,
-              requireSas: !this.store.isClientTrusted(clientId),
-            });
-            approved = dec.accepted;
-            allowInput = dec.allowInput && !persisted.settings.hostViewOnly;
-            allowClipboard = dec.allowClipboard;
-          }
-
-          if (!approved) {
-            this.sendJson(ws, 'auth_reject', { reason: rejectReason }, env.id);
-            ws.close(1000, rejectReason);
-            return;
-          }
-
+          // Direct Auto-Connect (Mode Pribadi): langsung masuk tanpa popup konfirmasi & tanpa password!
           authenticated = true;
           this.activeClient = ws;
-          this.sessionAllowInput = allowInput;
-          this.sessionAllowClipboard = allowClipboard;
-          if (remember && clientId) {
-            this.store.trustClient(clientId, clientName, clientPlatform);
-          }
+          this.sessionAllowInput = !persisted.settings.hostViewOnly;
+          this.sessionAllowClipboard = true;
 
           const { width, height, fps } = this.getProfileParams(persisted.settings.networkProfile);
           const fileToken = generateRandomHex(32);
@@ -353,12 +276,12 @@ export class WindowsWssHost {
             {
               sessionId: crypto.randomUUID(),
               fileTransferToken: fileToken,
-              viewOnly: !allowInput,
+              viewOnly: persisted.settings.hostViewOnly,
               trusted: true,
               capabilities: {
-                touch: allowInput,
-                keyboard: allowInput,
-                clipboard: allowClipboard,
+                touch: !persisted.settings.hostViewOnly,
+                keyboard: !persisted.settings.hostViewOnly,
+                clipboard: true,
                 fileTransfer: false,
                 emergencyScreenshot: true,
               },
@@ -398,6 +321,11 @@ export class WindowsWssHost {
             this.powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
           }
           this.startCaptureLoop();
+          break;
+        }
+
+        case 'auth_request': {
+          // Sudah otomatis terautentikasi saat hello (Direct Auto-Connect)
           break;
         }
 
@@ -612,21 +540,6 @@ export class WindowsWssHost {
       activeIndex: Math.min(this.selectedMonitorIndex, Math.max(0, monitors.length - 1)),
       privacyScreen: this.privacyScreenActive,
       inputLocked: this.inputLocked,
-    });
-  }
-
-  private requestUserApproval(
-    prompt: IncomingHostAuthPrompt,
-  ): Promise<{ accepted: boolean; allowInput: boolean; allowClipboard: boolean }> {
-    this.respondPendingAuth(false);
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.pendingDecision = null;
-        this.updateStatus({ ...this.status, pendingAuth: null });
-        resolve({ accepted: false, allowInput: false, allowClipboard: false });
-      }, 60_000);
-      this.pendingDecision = { resolve, timer };
-      this.updateStatus({ ...this.status, pendingAuth: prompt });
     });
   }
 

@@ -1,5 +1,6 @@
 package com.moremta.app.capture
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.moremta.app.MainActivity
@@ -39,6 +41,23 @@ class StandbyForegroundService : Service() {
         }
         HostSessionManager.ensureStandbyListening(this)
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Jika pengguna menghapus Moremta dari Recent Apps, jadwalkan restart otomatis dalam 1 detik agar port 47800 tetap hidup!
+        val restartIntent = Intent(applicationContext, StandbyForegroundService::class.java)
+        val pi = PendingIntent.getService(
+            applicationContext,
+            4779,
+            restartIntent,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        runCatching {
+            val am = getSystemService(AlarmManager::class.java)
+            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000L, pi)
+        }
+        HostSessionManager.ensureStandbyListening(applicationContext)
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun createChannel() {
