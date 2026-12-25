@@ -61,20 +61,37 @@ class StandbyForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Jika pengguna menghapus Moremta dari Recent Apps, jadwalkan restart otomatis dalam 1 detik agar port 47800 tetap hidup!
-        val restartIntent = Intent(applicationContext, StandbyForegroundService::class.java)
-        val pi = PendingIntent.getService(
-            applicationContext,
-            4779,
-            restartIntent,
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        runCatching {
-            val am = getSystemService(AlarmManager::class.java)
-            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1000L, pi)
-        }
+        scheduleImmediateRestart()
         HostSessionManager.ensureStandbyListening(applicationContext)
         super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        scheduleImmediateRestart()
+        super.onDestroy()
+    }
+
+    private fun scheduleImmediateRestart() {
+        val restartIntent = Intent(applicationContext, StandbyForegroundService::class.java)
+        val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                applicationContext,
+                4779,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        } else {
+            PendingIntent.getService(
+                applicationContext,
+                4779,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        runCatching {
+            val am = getSystemService(AlarmManager::class.java)
+            am?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 800L, pi)
+        }
     }
 
     private fun createChannel() {
@@ -83,9 +100,10 @@ class StandbyForegroundService : Service() {
             NotificationChannel(
                 CHANNEL_ID,
                 "Layanan Latar Belakang Moremta",
-                NotificationManager.IMPORTANCE_MIN,
+                NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 setShowBadge(false)
+                setSound(null, null)
             },
         )
     }
@@ -103,9 +121,11 @@ class StandbyForegroundService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_moremta)
             .setContentTitle("Moremta aktif di latar belakang")
             .setContentText("Siap pantau kamera, mikrofon & transfer file via ID 9 digit.")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(openPi)
             .build()
     }

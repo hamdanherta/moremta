@@ -124,6 +124,8 @@ interface AppSettings {
   hostViewOnly: boolean;
   lockAfterSession?: boolean;
   preventSleepWhileHosting?: boolean;
+  defaultCameraDeviceId?: string;
+  defaultMicDeviceId?: string;
   videoPreset: 'default' | 'balanced' | 'data_saver';
   networkProfile: 'lan_smooth' | 'balanced' | 'cross_network';
   showPerformanceMetrics: boolean;
@@ -326,6 +328,8 @@ export default function App() {
     hostMicRequested: false,
   });
   const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
+  const [availableCameras, setAvailableCameras] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [availableMics, setAvailableMics] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
@@ -556,6 +560,32 @@ export default function App() {
     };
   }, [api]);
 
+  const refreshMediaDevices = async (requestLabels = false) => {
+    try {
+      if (requestLabels) {
+        const probe = await navigator.mediaDevices.getUserMedia({ video: true, audio: true }).catch(() => null);
+        probe?.getTracks().forEach((t) => t.stop());
+      }
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const cams = list
+        .filter((d) => d.kind === 'videoinput')
+        .map((d, idx) => ({ deviceId: d.deviceId, label: d.label || `Kamera ${idx + 1}` }));
+      const mics = list
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, idx) => ({ deviceId: d.deviceId, label: d.label || `Mikrofon ${idx + 1}` }));
+      setAvailableCameras(cams);
+      setAvailableMics(mics);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'settings') {
+      refreshMediaDevices(false);
+    }
+  }, [tab]);
+
   // Windows Host Webcam + Microphone Capturer (saat HP meminta Kamera/Mic Laptop)
   useEffect(() => {
     if (!api) return;
@@ -564,8 +594,13 @@ export default function App() {
     let cancelled = false;
 
     if (hostStatus.hostCameraRequested) {
+      const preferredCamId = persisted?.settings.defaultCameraDeviceId || '';
+      const videoConstraints: MediaTrackConstraints = preferredCamId
+        ? { deviceId: { exact: preferredCamId }, width: { ideal: 640 }, height: { ideal: 480 } }
+        : { width: { ideal: 640 }, height: { ideal: 480 } };
       navigator.mediaDevices
-        .getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
+        .getUserMedia({ video: videoConstraints, audio: false })
+        .catch(() => navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }))
         .then((stream) => {
           if (cancelled) {
             stream.getTracks().forEach((t) => t.stop());
@@ -603,7 +638,7 @@ export default function App() {
       if (camTimer !== null) window.clearInterval(camTimer);
       if (camStream) camStream.getTracks().forEach((t) => t.stop());
     };
-  }, [api, hostStatus.hostCameraRequested]);
+  }, [api, hostStatus.hostCameraRequested, persisted?.settings.defaultCameraDeviceId]);
 
   useEffect(() => {
     if (!api) return;
@@ -612,8 +647,13 @@ export default function App() {
     let cancelled = false;
 
     if (hostStatus.hostMicRequested) {
+      const preferredMicId = persisted?.settings.defaultMicDeviceId || '';
+      const audioConstraints: boolean | MediaTrackConstraints = preferredMicId
+        ? { deviceId: { exact: preferredMicId } }
+        : true;
       navigator.mediaDevices
-        .getUserMedia({ audio: true, video: false })
+        .getUserMedia({ audio: audioConstraints, video: false })
+        .catch(() => navigator.mediaDevices.getUserMedia({ audio: true, video: false }))
         .then((stream) => {
           if (cancelled) {
             stream.getTracks().forEach((t) => t.stop());
@@ -646,7 +686,7 @@ export default function App() {
       if (micCtx) micCtx.close().catch(() => {});
       if (micStream) micStream.getTracks().forEach((t) => t.stop());
     };
-  }, [api, hostStatus.hostMicRequested]);
+  }, [api, hostStatus.hostMicRequested, persisted?.settings.defaultMicDeviceId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2054,6 +2094,56 @@ export default function App() {
                     ? 'Direct personal mode: incoming connections connect immediately with no confirmation or password.'
                     : 'Mode langsung pribadi: koneksi masuk langsung tersambung otomatis tanpa konfirmasi dan tanpa password.'}
                 </p>
+                <div className="space-y-2.5 border-t border-[var(--border-row)] pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                      {isEn ? 'Default PC Camera & Mic' : 'Kamera & Mikrofon Default PC'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => refreshMediaDevices(true)}
+                      className="btn-capsule-outline px-3 py-1 text-[11.5px] font-semibold"
+                    >
+                      {isEn ? 'Refresh Devices' : 'Deteksi Kamera'}
+                    </button>
+                  </div>
+                  <div>
+                    <label htmlFor="default-cam-select" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                      {isEn ? 'Default Webcam' : 'Kamera Default (Webcam)'}
+                    </label>
+                    <select
+                      id="default-cam-select"
+                      value={persisted.settings.defaultCameraDeviceId || ''}
+                      onChange={(e) => updateSetting({ defaultCameraDeviceId: e.target.value })}
+                      className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[13px]"
+                    >
+                      <option value="">{isEn ? 'Auto (System Default)' : 'Otomatis (Default Sistem)'}</option>
+                      {availableCameras.map((cam) => (
+                        <option key={cam.deviceId} value={cam.deviceId}>
+                          {cam.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="default-mic-select" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                      {isEn ? 'Default Microphone' : 'Mikrofon Default'}
+                    </label>
+                    <select
+                      id="default-mic-select"
+                      value={persisted.settings.defaultMicDeviceId || ''}
+                      onChange={(e) => updateSetting({ defaultMicDeviceId: e.target.value })}
+                      className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[13px]"
+                    >
+                      <option value="">{isEn ? 'Auto (System Default)' : 'Otomatis (Default Sistem)'}</option>
+                      {availableMics.map((mic) => (
+                        <option key={mic.deviceId} value={mic.deviceId}>
+                          {mic.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
               </section>
 
               <section className="workspace-panel space-y-3 p-5">

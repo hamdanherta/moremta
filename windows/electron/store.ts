@@ -48,6 +48,8 @@ export interface WindowsAppSettings {
   hostViewOnly: boolean;
   lockAfterSession: boolean;
   preventSleepWhileHosting: boolean;
+  defaultCameraDeviceId: string;
+  defaultMicDeviceId: string;
   // 3. Tampilan & Video / Kelancaran
   videoPreset: 'default' | 'balanced' | 'data_saver';
   networkProfile: NetworkSmoothProfile;
@@ -122,6 +124,8 @@ export class WindowsStore {
         hostViewOnly: false,
         lockAfterSession: false,
         preventSleepWhileHosting: true,
+        defaultCameraDeviceId: '',
+        defaultMicDeviceId: '',
         videoPreset: 'balanced',
         networkProfile: 'lan_smooth',
         showPerformanceMetrics: true,

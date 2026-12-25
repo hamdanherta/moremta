@@ -2325,6 +2325,22 @@ private fun SettingsMonochromeScreen(
             PermissionRow(if (isEn) "Ignore Battery Optimization" else "Bebas Optimasi Baterai", batteryIgnored) {
                 context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
             }
+            PermissionRow(if (isEn) "AutoStart / Background Keep-Alive" else "Mulai Otomatis (Autostart Xiaomi/HP)", false) {
+                val miuiIntent = Intent().apply {
+                    setClassName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity",
+                    )
+                }
+                val ok = runCatching { context.startActivity(miuiIntent) }.isSuccess
+                if (!ok) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+                        )
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Text("Moremta v${BuildConfig.VERSION_NAME} • IP $localIp:${s.tcpPort}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
             Text("TLS SHA-256: ${certFp.take(28)}...", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
