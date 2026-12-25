@@ -331,12 +331,27 @@ export class WindowsWssHost {
             connectedClientIp: cleanIp,
           });
 
+          this.inputInjector.warmup();
           this.startCaptureLoop();
           break;
         }
 
         case 'ping': {
           this.sendJson(ws, 'pong', { seq: Number(p.seq) || 0, echoSentAtMs: Number(p.sentAtMs) || 0 }, env.id);
+          break;
+        }
+
+        case 'input_touch': {
+          if (!authenticated || this.store.getState().settings.hostViewOnly) return;
+          const action = String(p.action || '');
+          const pointers = Array.isArray(p.pointers) ? (p.pointers as Array<{ x?: number; y?: number }>) : [];
+          const pt = pointers[0];
+          if (!pt) return;
+          const x = Number(pt.x) || 0;
+          const y = Number(pt.y) || 0;
+          if (action === 'move') this.inputInjector.performMove(x, y);
+          else if (action === 'down') this.inputInjector.performDown(x, y);
+          else if (action === 'up') this.inputInjector.performUp(x, y);
           break;
         }
 

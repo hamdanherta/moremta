@@ -21,6 +21,7 @@ import com.moremta.app.protocol.HelloAckPayload
 import com.moremta.app.protocol.HelloPayload
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
+import com.moremta.app.protocol.InputTouchPayload
 import com.moremta.app.protocol.MessageEnvelope
 import com.moremta.app.protocol.PingPayload
 import com.moremta.app.protocol.PongPayload
@@ -69,6 +70,7 @@ data class ControllerSessionState(
     val targetIp: String = "",
     val targetPort: Int = ProtocolConstants.DEFAULT_PORT,
     val hostName: String = "",
+    val hostPlatform: String = "android",
     val hostUuid: String = "",
     val hostId: String = "",
     val certFingerprint: String = "",
@@ -257,6 +259,11 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         sendJson("input_gesture", ProtocolJson.encodeToJsonElement(gesture))
     }
 
+    fun sendTouch(touch: InputTouchPayload) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED || _state.value.viewOnly) return
+        sendJson("input_touch", ProtocolJson.encodeToJsonElement(touch))
+    }
+
     fun sendKey(key: InputKeyPayload) {
         if (_state.value.status != ControllerConnStatus.CONNECTED || _state.value.viewOnly) return
         sendJson("input_key", ProtocolJson.encodeToJsonElement(key))
@@ -320,6 +327,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                         hostUuid = ack.hostUuid,
                         hostId = ack.hostId,
                         hostName = ack.hostName,
+                        hostPlatform = ack.platform,
                         certFingerprint = fp,
                         sasCode = CryptoUtils.formatSasCode(sas),
                         requireSas = !qrMatched && tofu == null,

@@ -6,7 +6,11 @@ import {
   FolderOpen,
   History,
   Lock,
+  Maximize2,
+  Minimize2,
   MonitorSmartphone,
+  Moon,
+  PanelLeft,
   Radio,
   RefreshCw,
   Search,
@@ -14,6 +18,7 @@ import {
   Settings,
   ShieldCheck,
   Smartphone,
+  Sun,
   Upload,
   Video,
   Wifi,
@@ -312,7 +317,10 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [isFullStage, setIsFullStage] = useState(true);
+  const [showSidebarInRemote, setShowSidebarInRemote] = useState(false);
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
+  const lastMoveSentRef = useRef<number>(0);
   const [diagResult, setDiagResult] = useState<{
     localIp: string;
     interfaces: Array<{ name: string; address: string; netmask: string }>;
@@ -457,11 +465,18 @@ export default function App() {
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragStartRef.current || !canvasRef.current) return;
+    if (session.status !== 'connected' || session.viewOnly || !canvasRef.current) return;
     const rect = canvasRef.current.getBoundingClientRect();
     const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
     const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
-    setLivePointer({ xPct: x * 100, yPct: y * 100, active: true });
+    if (dragStartRef.current) {
+      setLivePointer({ xPct: x * 100, yPct: y * 100, active: true });
+    }
+    const now = Date.now();
+    if (now - lastMoveSentRef.current >= 24) {
+      lastMoveSentRef.current = now;
+      api?.sendTouch({ action: 'move', pointerIndex: 0, pointers: [{ id: 0, x, y }] });
+    }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -610,6 +625,11 @@ export default function App() {
 
   const isBusyConnecting =
     session.status === 'connected' || session.status === 'connecting' || session.status === 'reconnecting';
+  const isDarkTheme =
+    persisted?.settings.theme === 'dark' ||
+    (persisted?.settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const toggleDayNight = () => updateSetting({ theme: isDarkTheme ? 'light' : 'dark' });
+  const isLandscapeFullRemote = tab === 'remote' && session.status === 'connected' && isFullStage;
 
   return (
     <div
@@ -621,7 +641,8 @@ export default function App() {
       onDragLeave={() => setIsDraggingFile(false)}
       onDrop={handleDropFiles}
     >
-      {/* PANE 1: Left Navigation Rail (Pure White, 1px hairline divider) */}
+      {/* PANE 1: Left Navigation Rail (auto-hidden during Full-Screen Remote unless toggled) */}
+      {(!isLandscapeFullRemote || showSidebarInRemote) && (
       <aside className="flex w-[224px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-sidebar)] px-5 py-6">
         {/* Brand Header */}
         <div className="mb-8 flex items-center gap-2.5 px-1">
@@ -735,11 +756,16 @@ export default function App() {
           )}
         </div>
       </aside>
+      )}
 
       {/* PANE 2: Center Main Workspace */}
       <main
-        className={`airy-scroll relative flex flex-1 flex-col px-7 py-6 ${
-          tab === 'remote' && session.status === 'connected' ? 'overflow-hidden' : 'overflow-y-auto'
+        className={`airy-scroll relative flex flex-1 flex-col ${
+          isLandscapeFullRemote
+            ? 'overflow-hidden p-3'
+            : tab === 'remote' && session.status === 'connected'
+              ? 'overflow-hidden px-7 py-6'
+              : 'overflow-y-auto px-7 py-6'
         }`}
       >
         {toast && (
@@ -761,7 +787,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Header Row: Title + Pill 9-Digit ID Connect Search Bar */}
+        {/* Top Header Row: Title + Quick Day/Night Toggle + Pill 9-Digit ID Connect Bar (hidden in Full-Screen Remote) */}
+        {!isLandscapeFullRemote && (
         <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-[24px] font-bold text-[var(--ink-primary)]">
@@ -787,34 +814,55 @@ export default function App() {
               {session.status === 'connected'
                 ? session.statusText
                 : isEn
-                  ? 'Direct encrypted LAN connection using your phone 9-digit ID.'
-                  : 'Koneksi LAN terenkripsi langsung menggunakan ID 9 digit HP Anda.'}
+                  ? 'Direct encrypted LAN connection using your 9-digit device ID.'
+                  : 'Koneksi LAN terenkripsi langsung menggunakan ID 9 digit perangkat.'}
             </p>
           </div>
 
-          {/* Full-Pill 9-Digit ID Quick Connect Bar */}
-          <form onSubmit={handleConnectById} className="flex items-center gap-2.5">
-            <div className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2 shadow-xs">
-              <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-              <input
-                ref={idInputRef}
-                type="text"
-                aria-label="ID 9 Digit HP Android"
-                value={targetIdInput}
-                onChange={(e) => setTargetIdInput(e.target.value)}
-                placeholder={isEn ? 'Enter 9-digit ID...' : 'Masukkan ID 9 digit...'}
-                className="tabular-nums w-44 bg-transparent text-[13.5px] font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-              />
-            </div>
+          {/* Day/Night Quick Toggle + Full-Pill 9-Digit ID Quick Connect Bar */}
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
-              type="submit"
-              disabled={isResolvingId}
-              className="btn-capsule-primary px-5 py-2.5 text-[13px] font-semibold"
+              type="button"
+              onClick={toggleDayNight}
+              title={isDarkTheme ? (isEn ? 'Switch to Day Mode' : 'Ganti ke Mode Siang') : (isEn ? 'Switch to Night Mode' : 'Ganti ke Mode Malam')}
+              className="btn-capsule-outline flex items-center gap-1.5 px-3.5 py-2 text-[12.5px] font-semibold"
             >
-              {isResolvingId ? (isEn ? 'Searching...' : 'Mencari...') : isEn ? 'Connect' : 'Hubungkan'}
+              {isDarkTheme ? (
+                <>
+                  <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                  <span>{isEn ? 'Day' : 'Siang'}</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                  <span>{isEn ? 'Night' : 'Malam'}</span>
+                </>
+              )}
             </button>
-          </form>
+            <form onSubmit={handleConnectById} className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2 shadow-xs">
+                <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+                <input
+                  ref={idInputRef}
+                  type="text"
+                  aria-label="ID 9 Digit Perangkat"
+                  value={targetIdInput}
+                  onChange={(e) => setTargetIdInput(e.target.value)}
+                  placeholder={isEn ? 'Enter 9-digit ID...' : 'Masukkan ID 9 digit...'}
+                  className="tabular-nums w-44 bg-transparent text-[13.5px] font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isResolvingId}
+                className="btn-capsule-primary px-5 py-2.5 text-[13px] font-semibold"
+              >
+                {isResolvingId ? (isEn ? 'Searching...' : 'Mencari...') : isEn ? 'Connect' : 'Hubungkan'}
+              </button>
+            </form>
+          </div>
         </header>
+        )}
 
         {session.errorText && (
           <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
@@ -1034,17 +1082,27 @@ export default function App() {
                 </section>
               </>
             ) : (
-              /* LIVE CONNECTED STAGE (Proportional Phone Canvas inside Clean White Panel) */
-              <section className="workspace-panel flex min-h-0 flex-1 flex-col overflow-hidden p-4">
+              /* LIVE CONNECTED STAGE (Full-Screen Landscape Mode with Accessible Navigation) */
+              <section className="workspace-panel flex min-h-0 flex-1 flex-col overflow-hidden p-3">
                 {/* Stage Action Toolbar */}
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-row)] pb-3">
-                  <div className="flex items-center gap-2.5 text-[12.5px]">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-row)] pb-2.5">
+                  <div className="flex items-center gap-2 text-[12.5px]">
+                    {isLandscapeFullRemote && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSidebarInRemote((v) => !v)}
+                        title={isEn ? 'Toggle Sidebar' : 'Tampilkan/Sembunyikan Menu'}
+                        className="btn-capsule-outline flex items-center justify-center p-1.5"
+                      >
+                        <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
                     <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
                       <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
                       {session.hostName}
                     </span>
                     {session.viewOnly && (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
                         {isEn ? 'View Only' : 'Lihat Saja'}
                       </span>
                     )}
@@ -1053,12 +1111,12 @@ export default function App() {
                     </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <select
                       aria-label="Preset kualitas video"
                       value={session.videoPreset}
                       onChange={(e) => api?.sendVideoControl({ action: 'set_preset', preset: e.target.value })}
-                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1.5 text-[12px] font-medium text-[var(--ink-primary)]"
+                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
                     >
                       <option value="default">1080p</option>
                       <option value="balanced">720p</option>
@@ -1070,7 +1128,7 @@ export default function App() {
                         const r = await api?.sendClipboard();
                         showToast(r?.ok ? `Clipboard dikirim (${r.length} karakter)` : r?.error || 'Gagal');
                       }}
-                      className="btn-capsule-outline flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium"
+                      className="btn-capsule-outline flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium"
                     >
                       <Clipboard className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Clipboard</span>
@@ -1078,7 +1136,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleScreenshot}
-                      className="btn-capsule-outline flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium"
+                      className="btn-capsule-outline flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium"
                     >
                       <Camera className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Screenshot</span>
@@ -1086,7 +1144,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleToggleRecord}
-                      className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-semibold ${
+                      className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold ${
                         isRecording ? 'bg-[var(--danger)] text-white' : 'btn-capsule-outline'
                       }`}
                     >
@@ -1096,16 +1154,47 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => api?.pickAndSendFile()}
-                      className="btn-capsule-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold"
+                      className="btn-capsule-primary flex items-center gap-1.5 px-3 py-1 text-[12px] font-semibold"
                     >
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{isEn ? 'Send File' : 'Kirim File'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={toggleDayNight}
+                      title={isDarkTheme ? (isEn ? 'Day Mode' : 'Mode Siang') : (isEn ? 'Night Mode' : 'Mode Malam')}
+                      className="btn-capsule-outline flex items-center justify-center p-1.5"
+                    >
+                      {isDarkTheme ? (
+                        <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                      ) : (
+                        <Moon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsFullStage((v) => !v)}
+                      title={isFullStage ? (isEn ? 'Compact Layout' : 'Mode Ringkas') : (isEn ? 'Full Landscape' : 'Layar Penuh')}
+                      className="btn-capsule-outline flex items-center justify-center p-1.5"
+                    >
+                      {isFullStage ? (
+                        <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => api?.disconnect()}
+                      className="rounded-full bg-[var(--danger)] px-3 py-1 text-[12px] font-semibold text-white transition-transform active:scale-95"
+                    >
+                      {isEn ? 'Disconnect' : 'Putus'}
+                    </button>
                   </div>
                 </div>
 
-                {/* Exact Aspect-Ratio Phone Viewport — selalu pas di dalam jendela tanpa kebesaran */}
-                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[var(--bg-canvas)] p-3">
+                {/* Exact Aspect-Ratio Full-Screen Landscape Viewport */}
+                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[var(--bg-canvas)] p-2">
                   <div
                     className="relative flex items-center justify-center"
                     style={{
@@ -1114,12 +1203,18 @@ export default function App() {
                           ? `${stats.width} / ${stats.height}`
                           : session.videoWidth > 0 && session.videoHeight > 0
                             ? `${session.videoWidth} / ${session.videoHeight}`
-                            : '9 / 20',
+                            : '16 / 9',
                       height:
-                        (stats.height || session.videoHeight || 20) >= (stats.width || session.videoWidth || 9)
-                          ? 'min(100%, calc(100vh - 255px))'
+                        (stats.height || session.videoHeight || 9) >= (stats.width || session.videoWidth || 16)
+                          ? isLandscapeFullRemote
+                            ? 'min(100%, calc(100vh - 148px))'
+                            : 'min(100%, calc(100vh - 255px))'
                           : 'auto',
-                      maxHeight: 'calc(100vh - 255px)',
+                      width:
+                        (stats.width || session.videoWidth || 16) > (stats.height || session.videoHeight || 9)
+                          ? '100%'
+                          : 'auto',
+                      maxHeight: isLandscapeFullRemote ? 'calc(100vh - 148px)' : 'calc(100vh - 255px)',
                       maxWidth: '100%',
                     }}
                   >
@@ -1718,7 +1813,8 @@ export default function App() {
         )}
       </main>
 
-      {/* PANE 3: Right Inspector / Summary Rail (296px, hidden on narrow screens) */}
+      {/* PANE 3: Right Inspector / Summary Rail (hidden during Full-Screen Remote) */}
+      {!isLandscapeFullRemote && (
       <aside className="airy-scroll hidden w-[296px] shrink-0 flex-col gap-5 overflow-y-auto py-6 pr-6 xl:flex">
         {/* Card 1: PC Identity, Radial Ring & Compact Accent Callout Banner */}
         <section className="workspace-panel p-5">
@@ -1853,6 +1949,7 @@ export default function App() {
           </div>
         </section>
       </aside>
+      )}
 
       {/* MODAL: SAS 6 DIGIT & AUTH */}
       {session.status === 'awaiting_auth' && (

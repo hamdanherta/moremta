@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,9 +64,13 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode2
@@ -92,6 +98,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -133,7 +140,9 @@ import com.moremta.app.discovery.LanDiscoveryManager
 import com.moremta.app.input.MoremtaAccessibilityService
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
+import com.moremta.app.protocol.InputTouchPayload
 import com.moremta.app.protocol.ProtocolConstants
+import com.moremta.app.protocol.TouchPointer
 import com.moremta.app.security.CryptoUtils
 import com.moremta.app.security.QrConnectPayload
 import com.moremta.app.security.QrPayloadCodec
@@ -253,7 +262,17 @@ private fun MoremtaMainApp(
     val a11yActive by MoremtaAccessibilityService.isConnected.collectAsState()
 
     val isEn = appState.settings.language == "en"
+    val isSystemDark = isSystemInDarkTheme()
+    val isDarkTheme = when (appState.settings.theme) {
+        "dark" -> true
+        "light" -> false
+        else -> isSystemDark
+    }
+    val onToggleDayNight: () -> Unit = {
+        store.updateSettings { it.copy(theme = if (isDarkTheme) "light" else "dark") }
+    }
     var selectedTab by remember { mutableIntStateOf(0) }
+    val isRemoteFullscreen = selectedTab == 1 && controllerState.status == ControllerConnStatus.CONNECTED
     var showQrDialog by remember { mutableStateOf(false) }
     var certFingerprint by remember { mutableStateOf("") }
 
@@ -472,6 +491,7 @@ private fun MoremtaMainApp(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
+            if (!isRemoteFullscreen) {
             // mobile-ui-design: Pure white anchored dock, 4 minimalist icons, NO text labels, 4dp active dot
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -519,13 +539,13 @@ private fun MoremtaMainApp(
                     }
                 }
             }
+            }
         },
     ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding(),
+                .then(if (isRemoteFullscreen) Modifier else Modifier.padding(innerPadding).statusBarsPadding()),
         ) {
             AnimatedContent(
                 targetState = selectedTab,
@@ -538,6 +558,8 @@ private fun MoremtaMainApp(
                         hostState = hostState,
                         a11yActive = a11yActive,
                         isEn = isEn,
+                        isDarkTheme = isDarkTheme,
+                        onToggleDayNight = onToggleDayNight,
                         onCopyId = { copyText(context, appState.deviceId9, "ID Moremta") },
                         onShowQr = { showQrDialog = true },
                         onToggleViewOnly = { enabled ->
@@ -564,6 +586,8 @@ private fun MoremtaMainApp(
                         controllerState = controllerState,
                         discoveredDevices = discoveredDevices,
                         isEn = isEn,
+                        isDarkTheme = isDarkTheme,
+                        onToggleDayNight = onToggleDayNight,
                         onConnect = { ip, port, method, targetId, qrFp ->
                             remoteClient.connect(ip, port, method, targetId, qrFp)
                         },
@@ -574,6 +598,7 @@ private fun MoremtaMainApp(
                         },
                         onAttachSurface = { remoteClient.attachSurface(it) },
                         onGesture = { remoteClient.sendGesture(it) },
+                        onTouch = { remoteClient.sendTouch(it) },
                         onKey = { remoteClient.sendKey(it) },
                         onSendClipboard = {
                             val cm = context.getSystemService(ClipboardManager::class.java)
@@ -672,6 +697,8 @@ private fun HostMonochromeScreen(
     hostState: HostRuntimeUiState,
     a11yActive: Boolean,
     isEn: Boolean,
+    isDarkTheme: Boolean,
+    onToggleDayNight: () -> Unit,
     onCopyId: () -> Unit,
     onShowQr: () -> Unit,
     onToggleViewOnly: (Boolean) -> Unit,
@@ -687,13 +714,13 @@ private fun HostMonochromeScreen(
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Dual-Tone Greeting Header + Circular Pure-White QR Button
+        // Dual-Tone Greeting Header + Quick Day/Night & QR Buttons
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (isEn) "Moremta Host," else "Moremta Host,",
                     fontSize = 22.sp,
@@ -710,22 +737,42 @@ private fun HostMonochromeScreen(
                     lineHeight = 28.sp,
                 )
             }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 4.dp,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onShowQr),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.QrCode2,
-                        contentDescription = "QR Code",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp),
-                    )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleDayNight),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (isDarkTheme) "Mode Siang" else "Mode Malam",
+                            tint = if (isDarkTheme) Color(0xFFFBBF24) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onShowQr),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.QrCode2,
+                            contentDescription = "QR Code",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1010,11 +1057,14 @@ private fun ControllerMonochromeScreen(
     controllerState: ControllerSessionState,
     discoveredDevices: List<DiscoveredDevice>,
     isEn: Boolean,
+    isDarkTheme: Boolean,
+    onToggleDayNight: () -> Unit,
     onConnect: (ip: String, port: Int, method: String, targetId: String?, qrFp: String?) -> Unit,
     onSubmitAuth: (mode: String, password: String?, remember: Boolean) -> Unit,
     onRevokeTofu: (hostUuid: String) -> Unit,
     onAttachSurface: (android.view.Surface?) -> Unit,
     onGesture: (InputGesturePayload) -> Unit,
+    onTouch: (InputTouchPayload) -> Unit,
     onKey: (InputKeyPayload) -> Unit,
     onSendClipboard: () -> Unit,
     onPreset: (String) -> Unit,
@@ -1024,127 +1074,259 @@ private fun ControllerMonochromeScreen(
     var authPassword by remember { mutableStateOf("") }
     var rememberDevice by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
+    var showKeyboardDialog by remember { mutableStateOf(false) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val ctx = LocalContext.current
 
     if (controllerState.status == ControllerConnStatus.CONNECTED) {
-        Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("${controllerState.hostName} • ${controllerState.pingMs ?: "-"} ms", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { onPreset("balanced") }) { Text("720p") }
-                    TextButton(onClick = { onPreset("data_saver") }) { Text("540p") }
-                    TextButton(onClick = onDisconnect) { Text(if (isEn) "Stop" else "Putus", color = MaterialTheme.colorScheme.error) }
-                }
+        // Otomatis masuk mode Landscape penuh saat menampilkan layar perangkat yang dikontrol
+        DisposableEffect(Unit) {
+            val activity = ctx as? Activity
+            val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            onDispose {
+                activity?.requestedOrientation = prevOrientation
             }
+        }
 
+        if (showKeyboardDialog) {
+            AlertDialog(
+                onDismissRequest = { showKeyboardDialog = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                title = { Text(if (isEn) "Send Text" else "Kirim Teks", fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        placeholder = { Text(if (isEn) "Type text to send..." else "Ketik teks...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = {
+                            if (textInput.isNotEmpty()) {
+                                onKey(InputKeyPayload(kind = "text", text = textInput))
+                                textInput = ""
+                            }
+                            showKeyboardDialog = false
+                        },
+                    ) { Text(if (isEn) "Send" else "Kirim") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showKeyboardDialog = false }) {
+                        Text(if (isEn) "Cancel" else "Batal")
+                    }
+                },
+            )
+        }
+
+        val isWindowsTarget = controllerState.hostPlatform.equals("win32", ignoreCase = true) ||
+            controllerState.hostPlatform.equals("windows", ignoreCase = true)
+        val fallbackAspect = if (controllerState.videoWidth > 0 && controllerState.videoHeight > 0) {
+            controllerState.videoWidth.toFloat() / controllerState.videoHeight.toFloat()
+        } else {
+            16f / 9f
+        }
+        val targetAspect = if (controllerState.emergencyBitmap != null && controllerState.emergencyBitmap.height > 0) {
+            controllerState.emergencyBitmap.width.toFloat() / controllerState.emergencyBitmap.height.toFloat()
+        } else {
+            fallbackAspect
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            // Area Layar Penuh Landscape
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color.Black)
-                    .onSizeChanged { viewSize = it }
-                    .pointerInput(viewSize) {
-                        detectTapGestures(
-                            onTap = { pos ->
-                                if (viewSize.width > 0 && viewSize.height > 0) {
-                                    onGesture(InputGesturePayload("tap", pos.x / viewSize.width, pos.y / viewSize.height, durationMs = 50L))
-                                }
-                            },
-                            onLongPress = { pos ->
-                                if (viewSize.width > 0 && viewSize.height > 0) {
-                                    onGesture(InputGesturePayload("long_press", pos.x / viewSize.width, pos.y / viewSize.height, durationMs = 650L))
-                                }
-                            },
+                    .fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Box tepat seukuran rasio layar remote agar koordinat sentuh & kursor PC akurat 1:1
+                Box(
+                    modifier = Modifier
+                        .aspectRatio(targetAspect)
+                        .onSizeChanged { viewSize = it }
+                        .pointerInput(viewSize, isWindowsTarget) {
+                            detectTapGestures(
+                                onTap = { pos ->
+                                    if (viewSize.width > 0 && viewSize.height > 0) {
+                                        val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
+                                        val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        if (isWindowsTarget) {
+                                            onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, nx, ny))))
+                                        }
+                                        onGesture(InputGesturePayload("tap", nx, ny, durationMs = 50L))
+                                    }
+                                },
+                                onLongPress = { pos ->
+                                    if (viewSize.width > 0 && viewSize.height > 0) {
+                                        val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
+                                        val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        onGesture(InputGesturePayload("long_press", nx, ny, durationMs = 650L))
+                                    }
+                                },
+                            )
+                        }
+                        .pointerInput(viewSize, isWindowsTarget) {
+                            var start = Offset.Zero
+                            var end = Offset.Zero
+                            var lastMoveMs = 0L
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    start = pos
+                                    end = pos
+                                    if (viewSize.width > 0 && viewSize.height > 0) {
+                                        val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
+                                        val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, nx, ny))))
+                                        lastMoveMs = System.currentTimeMillis()
+                                    }
+                                },
+                                onDrag = { change, _ ->
+                                    end = change.position
+                                    if (viewSize.width > 0 && viewSize.height > 0) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastMoveMs >= 24L) {
+                                            lastMoveMs = now
+                                            val nx = (end.x / viewSize.width).coerceIn(0f, 1f)
+                                            val ny = (end.y / viewSize.height).coerceIn(0f, 1f)
+                                            onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, nx, ny))))
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (!isWindowsTarget && viewSize.width > 0 && viewSize.height > 0) {
+                                        onGesture(
+                                            InputGesturePayload(
+                                                "swipe",
+                                                (start.x / viewSize.width).coerceIn(0f, 1f),
+                                                (start.y / viewSize.height).coerceIn(0f, 1f),
+                                                (end.x / viewSize.width).coerceIn(0f, 1f),
+                                                (end.y / viewSize.height).coerceIn(0f, 1f),
+                                                220L,
+                                            ),
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                ) {
+                    if (controllerState.emergencyBitmap != null) {
+                        Image(
+                            bitmap = controllerState.emergencyBitmap.asImageBitmap(),
+                            contentDescription = "Remote Screen",
+                            modifier = Modifier.fillMaxSize(),
                         )
-                    }
-                    .pointerInput(viewSize) {
-                        var start = Offset.Zero
-                        var end = Offset.Zero
-                        detectDragGestures(
-                            onDragStart = { start = it; end = it },
-                            onDrag = { change, _ -> end = change.position },
-                            onDragEnd = {
-                                if (viewSize.width > 0 && viewSize.height > 0) {
-                                    onGesture(
-                                        InputGesturePayload(
-                                            "swipe",
-                                            start.x / viewSize.width,
-                                            start.y / viewSize.height,
-                                            end.x / viewSize.width,
-                                            end.y / viewSize.height,
-                                            220L,
-                                        ),
+                    } else {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { viewCtx ->
+                                SurfaceView(viewCtx).apply {
+                                    holder.addCallback(
+                                        object : SurfaceHolder.Callback {
+                                            override fun surfaceCreated(h: SurfaceHolder) = onAttachSurface(h.surface)
+                                            override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
+                                            override fun surfaceDestroyed(h: SurfaceHolder) = onAttachSurface(null)
+                                        },
                                     )
                                 }
                             },
                         )
-                    },
-                contentAlignment = Alignment.Center,
+                    }
+                }
+
+                // Pill status kecil di kiri atas layar landscape
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${controllerState.hostName} • ${controllerState.pingMs ?: "-"} ms",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "720p",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { onPreset("balanced") },
+                        )
+                        Text(
+                            text = "540p",
+                            color = Color(0xFF93C5FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { onPreset("data_saver") },
+                        )
+                    }
+                }
+            }
+
+            // Bilah Navigasi Vertikal Ramping di sisi kanan (tetap bisa navigasi saat full-screen landscape)
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                modifier = Modifier
+                    .width(56.dp)
+                    .fillMaxHeight(),
             ) {
-                val aspect = if (controllerState.videoWidth > 0 && controllerState.videoHeight > 0) {
-                    controllerState.videoWidth.toFloat() / controllerState.videoHeight.toFloat()
-                } else {
-                    9f / 20f
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    IconButton(onClick = onDisconnect) {
+                        Icon(Icons.Default.Close, contentDescription = "Putus", tint = MaterialTheme.colorScheme.error)
+                    }
+                    IconButton(onClick = { showKeyboardDialog = true }) {
+                        Icon(Icons.Default.Keyboard, contentDescription = "Keyboard")
+                    }
+                    IconButton(onClick = { onKey(InputKeyPayload("system", "back")) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    IconButton(onClick = { onKey(InputKeyPayload("system", "home")) }) {
+                        Icon(Icons.Default.Home, contentDescription = "Home")
+                    }
+                    IconButton(onClick = { onKey(InputKeyPayload("system", "volume_down")) }) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Vol-")
+                    }
+                    IconButton(onClick = { onKey(InputKeyPayload("system", "volume_up")) }) {
+                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vol+")
+                    }
+                    IconButton(onClick = { onKey(InputKeyPayload("system", "lock_screen")) }) {
+                        Icon(Icons.Default.Lock, contentDescription = "Lock")
+                    }
+                    IconButton(onClick = onSendClipboard) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Clipboard")
+                    }
+                    IconButton(onClick = onToggleDayNight) {
+                        Icon(
+                            if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                            contentDescription = if (isDarkTheme) "Siang" else "Malam",
+                            tint = if (isDarkTheme) Color(0xFFFBBF24) else MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
-                if (controllerState.emergencyBitmap != null) {
-                    val bmp = controllerState.emergencyBitmap
-                    val bmpAspect = if (bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else aspect
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Remote Screen",
-                        modifier = Modifier.aspectRatio(bmpAspect),
-                    )
-                } else {
-                    AndroidView(
-                        modifier = Modifier.aspectRatio(aspect),
-                        factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                holder.addCallback(
-                                    object : SurfaceHolder.Callback {
-                                        override fun surfaceCreated(h: SurfaceHolder) = onAttachSurface(h.surface)
-                                        override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, ht: Int) {}
-                                        override fun surfaceDestroyed(h: SurfaceHolder) = onAttachSurface(null)
-                                    },
-                                )
-                            }
-                        },
-                    )
-                }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = textInput,
-                    onValueChange = { textInput = it },
-                    placeholder = { Text(if (isEn) "Type text..." else "Ketik teks...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.weight(1f),
-                )
-                Button(
-                    shape = RoundedCornerShape(999.dp),
-                    onClick = {
-                        if (textInput.isNotEmpty()) {
-                            onKey(InputKeyPayload(kind = "text", text = textInput))
-                            textInput = ""
-                        }
-                    },
-                ) { Text(if (isEn) "Send" else "Kirim") }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                IconButton(onClick = { onKey(InputKeyPayload("system", "back")) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
-                IconButton(onClick = { onKey(InputKeyPayload("system", "home")) }) { Icon(Icons.Default.Home, contentDescription = "Home") }
-                IconButton(onClick = { onKey(InputKeyPayload("system", "volume_down")) }) { Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Vol-") }
-                IconButton(onClick = { onKey(InputKeyPayload("system", "volume_up")) }) { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vol+") }
-                IconButton(onClick = { onKey(InputKeyPayload("system", "lock_screen")) }) { Icon(Icons.Default.Lock, contentDescription = "Lock") }
-                TextButton(onClick = onSendClipboard) { Text("Clip") }
             }
         }
         return
@@ -1154,7 +1336,31 @@ private fun ControllerMonochromeScreen(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(if (isEn) "Remote Control" else "Kontrol HP Lain", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (isEn) "Remote Control" else "Kontrol Perangkat", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleDayNight),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = if (isDarkTheme) "Mode Siang" else "Mode Malam",
+                        tint = if (isDarkTheme) Color(0xFFFBBF24) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
 
         if (controllerState.tofuMismatch) {
             TactileCard(containerColor = MaterialTheme.colorScheme.errorContainer) {
