@@ -12,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '2.4.1';
+const APP_VERSION = '3.0.0';
 
 // Single-Instance Lock: jika Moremta.exe sudah berjalan di System Tray, buka jendela yang sudah ada (anti EADDRINUSE!)
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -260,10 +260,31 @@ function registerIpc() {
   ipcMain.on('moremta:input-key', (_e, payload) => wssClient.sendKey(payload));
   ipcMain.on(
     'moremta:video-control',
-    (_e, payload: { action: string; preset?: string; targetFps?: number; monitorIndex?: number }) => {
-      wssClient.sendVideoControl(payload.action, payload.preset, payload.targetFps, payload.monitorIndex);
+    (
+      _e,
+      payload: {
+        action: string;
+        preset?: string;
+        targetFps?: number;
+        monitorIndex?: number;
+        facing?: string;
+        enabled?: boolean;
+        source?: string;
+      },
+    ) => {
+      wssClient.sendVideoControl(payload.action, payload.preset, payload.targetFps, payload.monitorIndex, {
+        facing: payload.facing,
+        enabled: payload.enabled,
+        source: payload.source,
+      });
     },
   );
+  ipcMain.on('moremta:host-push-camera-jpeg', (_e, payload: { bytes: Uint8Array; width: number; height: number }) => {
+    wssHost.pushHostCameraJpeg(payload.bytes, payload.width, payload.height);
+  });
+  ipcMain.on('moremta:host-push-audio-pcm', (_e, payload: { bytes: Uint8Array; sampleRateHz: number }) => {
+    wssHost.pushHostAudioPcm(payload.bytes, payload.sampleRateHz);
+  });
   ipcMain.handle('moremta:chat-send', (_e, text: string) => {
     wssClient.sendChat(text);
     return true;
@@ -454,6 +475,9 @@ app.whenReady().then(() => {
     },
     (packet) => {
       mainWindow?.webContents.send('moremta:video-packet', packet);
+    },
+    (audioPacket) => {
+      mainWindow?.webContents.send('moremta:audio-packet', audioPacket);
     },
     (text) => {
       clipboard.writeText(text);

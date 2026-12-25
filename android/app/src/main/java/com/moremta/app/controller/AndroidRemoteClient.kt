@@ -2,6 +2,9 @@ package com.moremta.app.controller
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.util.Log
@@ -104,6 +107,10 @@ data class ControllerSessionState(
     val activeMonitorIndex: Int = 0,
     val privacyScreen: Boolean = false,
     val inputLocked: Boolean = false,
+    val mediaSource: String = "screen",
+    val cameraFacing: String = "back",
+    val torchEnabled: Boolean = false,
+    val micEnabled: Boolean = false,
     val chatMessages: List<RemoteChatMessage> = emptyList(),
     val statusMessage: String = "Pilih perangkat di LAN atau masukkan IP/ID.",
     val errorMessage: String? = null,
@@ -124,6 +131,8 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     private var pingJob: Job? = null
     private var decoder: MediaCodec? = null
     private var renderSurface: Surface? = null
+    private var audioTrack: AudioTrack? = null
+    private var audioTrackSampleRate: Int = 0
 
     private var clientNonce: String = ""
     private var serverNonce: String = ""
@@ -321,6 +330,27 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "toggle_lock_input")))
     }
 
+    fun setMediaSource(source: String) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "set_media_source", source = source)))
+    }
+
+    fun setMicEnabled(enabled: Boolean) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "set_mic_enabled", enabled = enabled)))
+        if (!enabled) stopAudioTrack()
+    }
+
+    fun switchCamera(facing: String) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "set_camera_facing", facing = facing)))
+    }
+
+    fun toggleTorch() {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "toggle_torch")))
+    }
+
     fun sendChat(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _state.value.status != ControllerConnStatus.CONNECTED) return
@@ -350,6 +380,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                 ws?.cancel()
             }
             stopDecoder()
+            stopAudioTrack()
         }
     }
 
@@ -485,6 +516,10 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                     it.copy(
                         viewOnly = hs.viewOnly,
                         privacyScreen = hs.privacyScreen,
+                        cameraFacing = hs.cameraFacing,
+                        torchEnabled = hs.torchEnabled,
+                        micEnabled = hs.micEnabled,
+                        mediaSource = hs.mediaSource,
                     )
                 }
             }
@@ -523,7 +558,13 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     }
 
     private fun handleBinaryFrame(bytes: ByteArray) {
-        if (bytes.isEmpty() || bytes[0] != BinaryFrameCodec.TYPE_VIDEO) return
+        if (bytes.isEmpty()) return
+        if (bytes[0] == BinaryFrameCodec.TYPE_AUDIO) {
+            val audio = runCatching { BinaryFrameCodec.decodeAudioPcm(bytes) }.getOrNull() ?: return
+            playAudioPcm(audio.sampleRateHz, audio.pcm16Le)
+            return
+        }
+        if (bytes[0] != BinaryFrameCodec.TYPE_VIDEO) return
         val packet = runCatching { BinaryFrameCodec.decodeVideoFrame(bytes) }.getOrNull() ?: return
         val now = System.currentTimeMillis()
         if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
@@ -550,6 +591,49 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
             return
         }
         feedDecoder(packet.payload, packet.ptsUs, packet.isCodecConfig)
+    }
+
+    private fun playAudioPcm(sampleRateHz: Int, pcm16Le: ByteArray) {
+        if (pcm16Le.isEmpty() || sampleRateHz <= 0) return
+        runCatching {
+            if (audioTrack == null || audioTrackSampleRate != sampleRateHz) {
+                stopAudioTrack()
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRateHz,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(3200)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRateHz)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                track.play()
+                audioTrack = track
+                audioTrackSampleRate = sampleRateHz
+            }
+            audioTrack?.write(pcm16Le, 0, pcm16Le.size)
+        }
+    }
+
+    private fun stopAudioTrack() {
+        runCatching { audioTrack?.pause() }
+        runCatching { audioTrack?.flush() }
+        runCatching { audioTrack?.release() }
+        audioTrack = null
+        audioTrackSampleRate = 0
     }
 
     private fun configureDecoder(width: Int, height: Int) {

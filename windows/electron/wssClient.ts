@@ -13,6 +13,7 @@ import {
 } from './crypto';
 import { WindowsStore } from './store';
 import {
+  BINARY_TYPE_AUDIO,
   BINARY_TYPE_FILE_CHUNK,
   BINARY_TYPE_VIDEO,
   createEnvelope,
@@ -64,6 +65,10 @@ export interface SessionSnapshot {
   activeMonitorIndex: number;
   privacyScreen: boolean;
   inputLocked: boolean;
+  cameraFacing: 'back' | 'front';
+  torchEnabled: boolean;
+  micEnabled: boolean;
+  mediaSource: 'screen' | 'camera';
   chatMessages: ChatMessageRecord[];
   certFingerprint: string;
   sasCode: string;
@@ -136,6 +141,7 @@ export class MoremtaWssClient {
     private readonly store: WindowsStore,
     private readonly onSnapshot: (snap: SessionSnapshot) => void,
     private readonly onVideoPacket: (rawBytes: Uint8Array) => void,
+    private readonly onAudioPacket: (rawBytes: Uint8Array) => void,
     private readonly onClipboardFromHost: (text: string) => void,
   ) {}
 
@@ -215,6 +221,8 @@ export class MoremtaWssClient {
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
         if (buf.length > 0 && buf[0] === BINARY_TYPE_VIDEO) {
           this.onVideoPacket(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
+        } else if (buf.length > 0 && buf[0] === BINARY_TYPE_AUDIO) {
+          this.onAudioPacket(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
         }
         return;
       }
@@ -319,13 +327,22 @@ export class MoremtaWssClient {
     this.sendControl('input_key', payload);
   }
 
-  sendVideoControl(action: string, preset?: string, targetFps?: number, monitorIndex?: number) {
+  sendVideoControl(
+    action: string,
+    preset?: string,
+    targetFps?: number,
+    monitorIndex?: number,
+    extra?: { facing?: string; enabled?: boolean; source?: string },
+  ) {
     if (this.snapshot.status !== 'connected') return;
     this.sendControl('video_control', {
       action,
       ...(preset ? { preset } : {}),
       ...(targetFps ? { targetFps } : {}),
       ...(monitorIndex !== undefined ? { monitorIndex } : {}),
+      ...(extra?.facing !== undefined ? { facing: extra.facing } : {}),
+      ...(extra?.enabled !== undefined ? { enabled: extra.enabled } : {}),
+      ...(extra?.source !== undefined ? { source: extra.source } : {}),
     });
   }
 
@@ -653,10 +670,14 @@ export class MoremtaWssClient {
           ...this.snapshot,
           screenLocked: Boolean(p.screenLocked),
           captureActive: Boolean(p.captureActive),
-          captureMode: String(p.captureMode || 'mediaprojection'),
+          captureMode: String(p.captureMode || 'camera_mic'),
           accessibilityActive: Boolean(p.accessibilityActive),
           viewOnly: Boolean(p.viewOnly) || this.store.getState().settings.viewOnlyDefault,
           privacyScreen: typeof p.privacyScreen === 'boolean' ? p.privacyScreen : this.snapshot.privacyScreen,
+          cameraFacing: p.cameraFacing === 'front' ? 'front' : 'back',
+          torchEnabled: typeof p.torchEnabled === 'boolean' ? p.torchEnabled : this.snapshot.torchEnabled,
+          micEnabled: typeof p.micEnabled === 'boolean' ? p.micEnabled : this.snapshot.micEnabled,
+          mediaSource: p.mediaSource === 'camera' ? 'camera' : 'screen',
         });
         break;
       }
@@ -943,6 +964,10 @@ export class MoremtaWssClient {
       activeMonitorIndex: 0,
       privacyScreen: false,
       inputLocked: false,
+      cameraFacing: 'back',
+      torchEnabled: false,
+      micEnabled: true,
+      mediaSource: 'screen',
       chatMessages: [],
       certFingerprint: '',
       sasCode: '',

@@ -4,12 +4,15 @@ import {
   Camera,
   Clipboard,
   EyeOff,
+  Flashlight,
   FolderOpen,
   History,
   Keyboard,
   Lock,
   Maximize2,
   MessageSquare,
+  Mic,
+  MicOff,
   Monitor,
   MonitorSmartphone,
   Moon,
@@ -17,6 +20,7 @@ import {
   PictureInPicture2,
   Pin,
   QrCode,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -29,6 +33,7 @@ import {
 } from 'lucide-react';
 import {
   computeNormalizedCanvasTap,
+  decodeBinaryAudioFrame,
   decodeBinaryVideoFrame,
   DEFAULT_PORT,
 } from './protocol/protocol';
@@ -72,6 +77,10 @@ interface SessionSnapshot {
   activeMonitorIndex: number;
   privacyScreen: boolean;
   inputLocked: boolean;
+  cameraFacing?: 'back' | 'front';
+  torchEnabled?: boolean;
+  micEnabled?: boolean;
+  mediaSource?: 'screen' | 'camera';
   chatMessages: Array<{ id: string; sender: string; text: string; ts: number; fromMe: boolean }>;
   certFingerprint: string;
   sasCode: string;
@@ -145,6 +154,8 @@ interface HostServerStatus {
     requireSas: boolean;
   } | null;
   chatMessages?: Array<{ id: string; sender: string; text: string; ts: number; fromMe: boolean }>;
+  hostCameraRequested?: boolean;
+  hostMicRequested?: boolean;
 }
 
 interface GitHubUpdateResult {
@@ -240,7 +251,17 @@ interface MoremtaDesktopApi {
   sendGesture: (payload: Record<string, unknown>) => void;
   sendTouch: (payload: Record<string, unknown>) => void;
   sendKey: (payload: Record<string, unknown>) => void;
-  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number; monitorIndex?: number }) => void;
+  sendVideoControl: (payload: {
+    action: string;
+    preset?: string;
+    targetFps?: number;
+    monitorIndex?: number;
+    facing?: string;
+    enabled?: boolean;
+    source?: string;
+  }) => void;
+  hostPushCameraJpeg: (bytes: Uint8Array, width: number, height: number) => void;
+  hostPushAudioPcm: (bytes: Uint8Array, sampleRateHz: number) => void;
   sendClipboard: () => Promise<{ ok: boolean; length?: number; error?: string }>;
   pickAndSendFile: () => Promise<{ ok: boolean; count: number }>;
   sendFilePath: (filePath: string) => Promise<{ ok: boolean }>;
@@ -261,6 +282,7 @@ interface MoremtaDesktopApi {
   onSessionUpdate: (cb: (snap: SessionSnapshot) => void) => () => void;
   onDiscoveryUpdate: (cb: (devices: DiscoveredDevice[]) => void) => () => void;
   onVideoPacket: (cb: (bytes: Uint8Array) => void) => () => void;
+  onAudioPacket: (cb: (bytes: Uint8Array) => void) => () => void;
   onClipboardReceived: (cb: (text: string) => void) => () => void;
   onHostStatusUpdate: (cb: (status: HostServerStatus) => void) => () => void;
   onUpdateDownloadProgress: (cb: (progress: { percent: number; downloadedBytes: number; totalBytes: number }) => void) => () => void;
@@ -293,13 +315,15 @@ export default function App() {
 
   const [tab, setTab] = useState<NavTab>('remote');
   const [persisted, setPersisted] = useState<PersistedState | null>(null);
-  const [, setHostStatus] = useState<HostServerStatus>({
+  const [hostStatus, setHostStatus] = useState<HostServerStatus>({
     running: false,
     port: DEFAULT_PORT,
     certFingerprint: '',
     connectedClientName: null,
     connectedClientIp: null,
     pendingAuth: null,
+    hostCameraRequested: false,
+    hostMicRequested: false,
   });
   const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string } | null>(null);
@@ -424,6 +448,9 @@ export default function App() {
     }
   }, [session.status, isPhoneWindowMode, tab, api]);
 
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioNextTimeRef = useRef<number>(0);
+
   useEffect(() => {
     if (!api) return;
     api.getState().then((res) => {
@@ -447,11 +474,49 @@ export default function App() {
       }
       if (snap.status === 'idle') {
         playerRef.current?.reset();
+        audioNextTimeRef.current = 0;
       }
     });
     const offHost = api.onHostStatusUpdate((hs) => setHostStatus(hs));
     const offUpd = api.onUpdateDownloadProgress((p) => setUpdateDownloadPct(p.percent));
     const offDiscovery = api.onDiscoveryUpdate((list) => setDevices(list));
+    const offAudio = api.onAudioPacket((bytes) => {
+      if (disconnectingRef.current) return;
+      const decoded = decodeBinaryAudioFrame(bytes);
+      if (!decoded || decoded.pcm16Le.byteLength < 2) return;
+      try {
+        if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+          audioCtxRef.current = new AudioContext({ sampleRate: decoded.sampleRateHz });
+          audioNextTimeRef.current = 0;
+        }
+        const ctx = audioCtxRef.current;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        const sampleCount = Math.floor(decoded.pcm16Le.byteLength / 2);
+        const view = new DataView(
+          decoded.pcm16Le.buffer,
+          decoded.pcm16Le.byteOffset,
+          decoded.pcm16Le.byteLength,
+        );
+        const audioBuf = ctx.createBuffer(1, sampleCount, decoded.sampleRateHz);
+        const ch = audioBuf.getChannelData(0);
+        for (let i = 0; i < sampleCount; i++) {
+          ch[i] = view.getInt16(i * 2, true) / 32768;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(ctx.destination);
+        const now = ctx.currentTime;
+        if (audioNextTimeRef.current < now || audioNextTimeRef.current > now + 0.35) {
+          audioNextTimeRef.current = now + 0.02;
+        }
+        src.start(audioNextTimeRef.current);
+        audioNextTimeRef.current += audioBuf.duration;
+      } catch {
+        // ignore audio playback glitch
+      }
+    });
     const offVideo = api.onVideoPacket((bytes) => {
       if (disconnectingRef.current) return;
       let decoded;
@@ -483,12 +548,105 @@ export default function App() {
       offHost();
       offUpd();
       offDiscovery();
+      offAudio();
       offVideo();
       offClip();
       playerRef.current?.destroy();
       playerRef.current = null;
     };
   }, [api]);
+
+  // Windows Host Webcam + Microphone Capturer (saat HP meminta Kamera/Mic Laptop)
+  useEffect(() => {
+    if (!api) return;
+    let camStream: MediaStream | null = null;
+    let camTimer: number | null = null;
+    let cancelled = false;
+
+    if (hostStatus.hostCameraRequested) {
+      navigator.mediaDevices
+        .getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
+        .then((stream) => {
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          camStream = stream;
+          const video = document.createElement('video');
+          video.srcObject = stream;
+          video.muted = true;
+          video.play().catch(() => {});
+          const canvas = document.createElement('canvas');
+          const ctx2d = canvas.getContext('2d');
+          camTimer = window.setInterval(() => {
+            if (!ctx2d || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(
+              (blob) => {
+                if (!blob || cancelled) return;
+                blob.arrayBuffer().then((buf) => {
+                  api.hostPushCameraJpeg(new Uint8Array(buf), canvas.width, canvas.height);
+                });
+              },
+              'image/jpeg',
+              0.7,
+            );
+          }, 85);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      if (camTimer !== null) window.clearInterval(camTimer);
+      if (camStream) camStream.getTracks().forEach((t) => t.stop());
+    };
+  }, [api, hostStatus.hostCameraRequested]);
+
+  useEffect(() => {
+    if (!api) return;
+    let micStream: MediaStream | null = null;
+    let micCtx: AudioContext | null = null;
+    let cancelled = false;
+
+    if (hostStatus.hostMicRequested) {
+      navigator.mediaDevices
+        .getUserMedia({ audio: true, video: false })
+        .then((stream) => {
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          micStream = stream;
+          const targetRate = 16000;
+          const ctx = new AudioContext({ sampleRate: targetRate });
+          micCtx = ctx;
+          const src = ctx.createMediaStreamSource(stream);
+          const proc = ctx.createScriptProcessor(1024, 1, 1);
+          proc.onaudioprocess = (ev) => {
+            if (cancelled) return;
+            const input = ev.inputBuffer.getChannelData(0);
+            const pcm = new Int16Array(input.length);
+            for (let i = 0; i < input.length; i++) {
+              const s = Math.max(-1, Math.min(1, input[i]));
+              pcm[i] = s < 0 ? s * 32768 : s * 32767;
+            }
+            api.hostPushAudioPcm(new Uint8Array(pcm.buffer), ctx.sampleRate);
+          };
+          src.connect(proc);
+          proc.connect(ctx.destination);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      if (micCtx) micCtx.close().catch(() => {});
+      if (micStream) micStream.getTracks().forEach((t) => t.stop());
+    };
+  }, [api, hostStatus.hostMicRequested]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1142,16 +1300,63 @@ export default function App() {
                     >
                       <Pin className="h-3 w-3" aria-hidden="true" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
-                      title={session.privacyScreen ? 'Nyalakan Layar Perangkat Target' : 'Gelapkan Layar Perangkat Target'}
-                      className={`rounded-full p-1 ${
-                        session.privacyScreen ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
-                      }`}
-                    >
-                      <EyeOff className="h-3 w-3" aria-hidden="true" />
-                    </button>
+                    {session.hostPlatform === 'android' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api?.sendVideoControl({
+                              action: 'set_camera_facing',
+                              facing: session.cameraFacing === 'front' ? 'back' : 'front',
+                            })
+                          }
+                          title="Ganti Kamera Depan / Belakang"
+                          className="btn-capsule-outline rounded-full p-1"
+                        >
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_torch' })}
+                          title="Senter / Flash HP"
+                          className={`rounded-full p-1 ${
+                            session.torchEnabled ? 'bg-amber-500 text-white' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <Flashlight className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api?.sendVideoControl({
+                              action: 'set_mic_enabled',
+                              enabled: session.micEnabled === false,
+                            })
+                          }
+                          title="Mikrofon HP"
+                          className={`rounded-full p-1 ${
+                            session.micEnabled !== false ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          {session.micEnabled !== false ? (
+                            <Mic className="h-3 w-3" aria-hidden="true" />
+                          ) : (
+                            <MicOff className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                        title={session.privacyScreen ? 'Nyalakan Layar PC Target' : 'Gelapkan Layar PC Target'}
+                        className={`rounded-full p-1 ${
+                          session.privacyScreen ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
+                        }`}
+                      >
+                        <EyeOff className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => api?.pickAndSendFile()}
@@ -1191,25 +1396,25 @@ export default function App() {
                     className="max-h-full max-w-full object-contain"
                   />
                 </div>
-                <div className="mt-1.5 flex shrink-0 items-center justify-between gap-1 border-t border-[var(--border-row)] pt-1.5">
-                  {[
-                    { action: 'back', label: 'Back' },
-                    { action: 'home', label: 'Home' },
-                    { action: 'recents', label: 'Recents' },
-                    { action: 'volume_down', label: 'Vol-' },
-                    { action: 'volume_up', label: 'Vol+' },
-                  ].map((btn) => (
-                    <button
-                      key={btn.action}
-                      type="button"
-                      disabled={session.viewOnly}
-                      onClick={() => api?.sendKey({ kind: 'system', action: btn.action })}
-                      className="btn-capsule-outline flex-1 py-1.5 text-[11px] font-semibold"
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
-                </div>
+                {session.hostPlatform === 'windows' && (
+                  <div className="mt-1.5 flex shrink-0 items-center justify-between gap-1 border-t border-[var(--border-row)] pt-1.5">
+                    {[
+                      { action: 'win', label: 'Win' },
+                      { action: 'alt+tab', label: 'Alt+Tab' },
+                      { action: 'win+d', label: 'Desktop' },
+                    ].map((btn) => (
+                      <button
+                        key={btn.action}
+                        type="button"
+                        disabled={session.viewOnly}
+                        onClick={() => api?.sendKey({ kind: 'combo', action: btn.action })}
+                        className="btn-capsule-outline flex-1 py-1.5 text-[11px] font-semibold"
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </section>
             ) : (
               /* LIVE CONNECTED STAGE (Mode Ringkas — tanpa mode layar penuh, cukup Ringkas & Jendela HP) */
@@ -1260,40 +1465,91 @@ export default function App() {
                       <option value="balanced">Seimbang (30 FPS)</option>
                       <option value="data_saver">Hemat (15 FPS)</option>
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => setShowShortcutsBar((v) => !v)}
-                      title={isEn ? 'Keyboard Shortcuts' : 'Pintasan Keyboard'}
-                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                        showShortcutsBar ? 'btn-capsule-primary' : 'btn-capsule-outline'
-                      }`}
-                    >
-                      <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Keys</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
-                      title={isEn ? 'Dim/Blackout Target Device Screen' : 'Gelapkan / Matikan Layar Perangkat Target (tetap bisa dikontrol)'}
-                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                        session.privacyScreen ? 'btn-capsule-primary' : 'btn-capsule-outline'
-                      }`}
-                    >
-                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{session.privacyScreen ? (isEn ? 'Screen Dark' : 'Layar Gelap') : isEn ? 'Darken Screen' : 'Gelapkan Layar'}</span>
-                    </button>
-                    {session.hostPlatform === 'windows' && (
-                      <button
-                        type="button"
-                        onClick={() => api?.sendVideoControl({ action: 'toggle_lock_input' })}
-                        title={isEn ? 'Lock Physical Mouse/Keyboard on Host' : 'Kunci Mouse/Keyboard Fisik PC Target'}
-                        className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                          session.inputLocked ? 'bg-amber-600 text-white' : 'btn-capsule-outline'
-                        }`}
-                      >
-                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{session.inputLocked ? (isEn ? 'Locked' : 'Terkunci') : isEn ? 'Lock Input' : 'Kunci Input'}</span>
-                      </button>
+                    {session.hostPlatform === 'android' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api?.sendVideoControl({
+                              action: 'set_camera_facing',
+                              facing: session.cameraFacing === 'front' ? 'back' : 'front',
+                            })
+                          }
+                          title="Ganti Kamera Depan / Belakang HP"
+                          className="btn-capsule-primary flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-semibold"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{session.cameraFacing === 'front' ? 'Kamera Depan' : 'Kamera Belakang'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_torch' })}
+                          disabled={session.cameraFacing === 'front'}
+                          title="Nyalakan / Matikan Senter HP"
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.torchEnabled ? 'bg-amber-500 text-white' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <Flashlight className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{session.torchEnabled ? 'Senter On' : 'Senter'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            api?.sendVideoControl({
+                              action: 'set_mic_enabled',
+                              enabled: session.micEnabled === false,
+                            })
+                          }
+                          title="Aktifkan / Matikan Mikrofon HP"
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.micEnabled !== false ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          {session.micEnabled !== false ? (
+                            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{session.micEnabled !== false ? 'Mic On' : 'Mic Off'}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowShortcutsBar((v) => !v)}
+                          title={isEn ? 'Keyboard Shortcuts' : 'Pintasan Keyboard'}
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            showShortcutsBar ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Keys</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                          title={isEn ? 'Dim/Blackout Target PC Screen' : 'Gelapkan / Matikan Layar PC Target'}
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.privacyScreen ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{session.privacyScreen ? (isEn ? 'Screen Dark' : 'Layar Gelap') : isEn ? 'Darken Screen' : 'Gelapkan Layar'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_lock_input' })}
+                          title={isEn ? 'Lock Physical Mouse/Keyboard on Host' : 'Kunci Mouse/Keyboard Fisik PC Target'}
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.inputLocked ? 'bg-amber-600 text-white' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{session.inputLocked ? (isEn ? 'Locked' : 'Terkunci') : isEn ? 'Lock Input' : 'Kunci Input'}</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -1515,7 +1771,8 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Bottom Keyboard + Android Navigation Bar */}
+                {/* Bottom Keyboard bar — hanya untuk kontrol PC Windows (Laptop -> HP khusus Kamera + Mic + File) */}
+                {session.hostPlatform === 'windows' && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-row)] pt-3">
                   <form
                     className="flex flex-1 items-center gap-2"
@@ -1532,7 +1789,7 @@ export default function App() {
                       disabled={session.viewOnly}
                       value={textDraft}
                       onChange={(e) => setTextDraft(e.target.value)}
-                      placeholder={isEn ? 'Type text to send to phone...' : 'Ketik teks lalu Enter untuk dikirim ke HP...'}
+                      placeholder={isEn ? 'Type text to send to PC...' : 'Ketik teks lalu Enter untuk dikirim ke PC...'}
                       className="w-full max-w-md rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-1.5 text-[13px]"
                     />
                     <button
@@ -1544,28 +1801,8 @@ export default function App() {
                       <span>{isEn ? 'Send' : 'Kirim'}</span>
                     </button>
                   </form>
-
-                  <div className="flex items-center gap-1.5">
-                    {[
-                      { action: 'back', label: 'Back' },
-                      { action: 'home', label: 'Home' },
-                      { action: 'recents', label: 'Recents' },
-                      { action: 'volume_down', label: 'Vol-' },
-                      { action: 'volume_up', label: 'Vol+' },
-                      { action: 'lock_screen', label: isEn ? 'Lock' : 'Kunci' },
-                    ].map((btn) => (
-                      <button
-                        key={btn.action}
-                        type="button"
-                        disabled={session.viewOnly}
-                        onClick={() => api?.sendKey({ kind: 'system', action: btn.action })}
-                        className="btn-capsule-outline px-3 py-1 text-[12px] font-medium"
-                      >
-                        {btn.label}
-                      </button>
-                    ))}
-                  </div>
                 </div>
+                )}
               </section>
             )}
           </div>

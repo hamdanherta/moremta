@@ -10,6 +10,7 @@ export const BINARY_TYPE_AUDIO = 0x02;
 export const BINARY_TYPE_FILE_CHUNK = 0x03;
 
 export const VIDEO_HEADER_SIZE = 18;
+export const AUDIO_HEADER_SIZE = 10;
 export const FILE_CHUNK_HEADER_SIZE = 29;
 
 export const FLAG_KEYFRAME = 0x01;
@@ -115,6 +116,13 @@ export interface DecodedVideoFrame {
   payload: Uint8Array;
 }
 
+export interface DecodedAudioFrame {
+  flags: number;
+  seq: number;
+  sampleRateHz: number;
+  pcm16Le: Uint8Array;
+}
+
 export interface DecodedFileChunk {
   transferId: string;
   offset: number;
@@ -206,6 +214,38 @@ export function decodeFileChunkFrame(buffer: ArrayBuffer | Uint8Array): DecodedF
     transferId,
     offset,
     payload: bytes.slice(FILE_CHUNK_HEADER_SIZE, FILE_CHUNK_HEADER_SIZE + len),
+  };
+}
+
+export function encodeAudioPcmFrame(
+  seq: number,
+  sampleRateHz: number,
+  pcm16Le: Uint8Array,
+  flags = 0,
+): Uint8Array {
+  const out = new Uint8Array(AUDIO_HEADER_SIZE + pcm16Le.byteLength);
+  const view = new DataView(out.buffer);
+  out[0] = BINARY_TYPE_AUDIO;
+  out[1] = flags & 0xff;
+  view.setUint32(2, seq >>> 0, false);
+  view.setUint32(6, sampleRateHz >>> 0, false);
+  out.set(pcm16Le, AUDIO_HEADER_SIZE);
+  return out;
+}
+
+export function decodeBinaryAudioFrame(bytes: Uint8Array): DecodedAudioFrame | null {
+  if (bytes.byteLength < AUDIO_HEADER_SIZE || bytes[0] !== BINARY_TYPE_AUDIO) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const flags = bytes[1];
+  const seq = view.getUint32(2, false);
+  const sampleRateHz = view.getUint32(6, false);
+  return {
+    flags,
+    seq,
+    sampleRateHz,
+    pcm16Le: bytes.slice(AUDIO_HEADER_SIZE),
   };
 }
 

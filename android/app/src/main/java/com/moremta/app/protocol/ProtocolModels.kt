@@ -166,6 +166,9 @@ data class VideoControlPayload(
     val preset: String? = null,
     val targetFps: Int? = null,
     val monitorIndex: Int? = null,
+    val facing: String? = null,
+    val enabled: Boolean? = null,
+    val source: String? = null,
 )
 
 @Serializable
@@ -192,6 +195,10 @@ data class HostStatePayload(
     val accessibilityActive: Boolean,
     val viewOnly: Boolean = false,
     val privacyScreen: Boolean = false,
+    val cameraFacing: String = "back",
+    val torchEnabled: Boolean = false,
+    val micEnabled: Boolean = true,
+    val mediaSource: String = "camera",
     val reason: String? = null,
 )
 

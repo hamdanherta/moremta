@@ -99,6 +99,12 @@ interface HostServerCallbacks {
     fun getCaptureMode(): String
     fun isPrivacyScreenActive(): Boolean = false
     fun onTogglePrivacyScreen(): Boolean = false
+    fun getCameraFacing(): String = "back"
+    fun isTorchEnabled(): Boolean = false
+    fun isMicEnabled(): Boolean = true
+    fun onSwitchCamera(facing: String) {}
+    fun onSetTorch(enabled: Boolean): Boolean = false
+    fun onSetMicEnabled(enabled: Boolean) {}
     fun onPendingAuthRequest(prompt: PendingAuthPrompt)
     fun onAuthPromptDismissed()
     fun onPendingFileOffer(prompt: PendingFileOfferPrompt)
@@ -193,6 +199,13 @@ class HostWebSocketServer(
     fun enqueueVideoPacket(packet: ByteArray) {
         if (activeControlConn.get() == null) return
         outboundVideoQueue.trySend(packet)
+    }
+
+    fun enqueueAudioPacket(packet: ByteArray) {
+        val conn = activeControlConn.get() ?: return
+        if (conn.isOpen) {
+            runCatching { conn.send(packet) }
+        }
     }
 
     fun notifyVideoConfig(cfg: EncodedVideoConfig) {
@@ -486,9 +499,13 @@ class HostWebSocketServer(
                             screenLocked = false,
                             captureActive = callbacks.isCaptureActive(),
                             captureMode = callbacks.getCaptureMode(),
-                            accessibilityActive = callbacks.isAccessibilityActive(),
-                            viewOnly = viewOnly,
-                            privacyScreen = callbacks.isPrivacyScreenActive(),
+                            accessibilityActive = false,
+                            viewOnly = true,
+                            privacyScreen = false,
+                            cameraFacing = callbacks.getCameraFacing(),
+                            torchEnabled = callbacks.isTorchEnabled(),
+                            micEnabled = callbacks.isMicEnabled(),
+                            mediaSource = "camera",
                         ),
                     ),
                 )
@@ -531,54 +548,31 @@ class HostWebSocketServer(
                     "set_preset" -> ctrl.preset?.let { callbacks.onVideoPresetChanged(it, ctrl.targetFps) }
                     "pause" -> callbacks.onVideoPauseChanged(true)
                     "resume" -> callbacks.onVideoPauseChanged(false)
+                    "set_camera_facing" -> {
+                        val facing = ctrl.facing ?: if (callbacks.getCameraFacing() == "back") "front" else "back"
+                        callbacks.onSwitchCamera(facing)
+                        sendHostStateNow(conn)
+                    }
+                    "toggle_torch", "set_torch" -> {
+                        val nextTorch = ctrl.enabled ?: !callbacks.isTorchEnabled()
+                        callbacks.onSetTorch(nextTorch)
+                        sendHostStateNow(conn)
+                    }
+                    "set_mic_enabled" -> {
+                        val nextMic = ctrl.enabled ?: !callbacks.isMicEnabled()
+                        callbacks.onSetMicEnabled(nextMic)
+                        sendHostStateNow(conn)
+                    }
                     "toggle_privacy_screen" -> {
-                        val active = callbacks.onTogglePrivacyScreen()
-                        sendEnvelope(
-                            conn,
-                            "host_state",
-                            ProtocolJson.encodeToJsonElement(
-                                HostStatePayload(
-                                    screenLocked = false,
-                                    captureActive = callbacks.isCaptureActive(),
-                                    captureMode = callbacks.getCaptureMode(),
-                                    accessibilityActive = callbacks.isAccessibilityActive(),
-                                    viewOnly = store.state.value.settings.viewOnlyDefault,
-                                    privacyScreen = active,
-                                ),
-                            ),
-                        )
+                        callbacks.onTogglePrivacyScreen()
+                        sendHostStateNow(conn)
                     }
                 }
             }
 
-            "input_gesture" -> {
-                if (!st.authenticated) return
-                if (store.state.value.settings.viewOnlyDefault) {
-                    sendError(conn, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
-                    return
-                }
-                val gesture = runCatching { ProtocolJson.decodeFromJsonElement<InputGesturePayload>(envelope.payload) }.getOrNull() ?: return
-                if (!callbacks.onGestureInput(gesture)) {
-                    sendError(conn, ErrorCodes.ACCESSIBILITY_DISABLED, "Layanan Aksesibilitas Moremta belum aktif di HP.", recoverable = true)
-                }
-            }
-
-            "input_touch" -> {
-                if (!st.authenticated || store.state.value.settings.viewOnlyDefault) return
-                val touch = runCatching { ProtocolJson.decodeFromJsonElement<InputTouchPayload>(envelope.payload) }.getOrNull() ?: return
-                callbacks.onTouchInput(touch)
-            }
-
-            "input_key" -> {
-                if (!st.authenticated) return
-                if (store.state.value.settings.viewOnlyDefault) {
-                    sendError(conn, ErrorCodes.VIEW_ONLY, "Host sedang dalam mode Lihat Saja.", recoverable = true)
-                    return
-                }
-                val key = runCatching { ProtocolJson.decodeFromJsonElement<InputKeyPayload>(envelope.payload) }.getOrNull() ?: return
-                if (!callbacks.onKeyInput(key)) {
-                    sendError(conn, ErrorCodes.ACCESSIBILITY_DISABLED, "Layanan Aksesibilitas Moremta belum aktif di HP.", recoverable = true)
-                }
+            "input_gesture", "input_touch", "input_key" -> {
+                // Laptop -> HP hanya mendukung Kamera Depan/Belakang + Mikrofon + Transfer File (kontrol layar HP dihapus).
+                return
             }
 
             "clipboard_sync" -> {
@@ -716,6 +710,27 @@ class HostWebSocketServer(
         if (!conn.isOpen) return
         val env = MessageEnvelope(v = ProtocolConstants.PROTOCOL_VERSION, type = type, id = id, ts = System.currentTimeMillis(), payload = payload)
         runCatching { conn.send(ProtocolJson.encodeToString(env)) }
+    }
+
+    private fun sendHostStateNow(conn: WebSocket) {
+        sendEnvelope(
+            conn,
+            "host_state",
+            ProtocolJson.encodeToJsonElement(
+                HostStatePayload(
+                    screenLocked = false,
+                    captureActive = callbacks.isCaptureActive(),
+                    captureMode = callbacks.getCaptureMode(),
+                    accessibilityActive = false,
+                    viewOnly = true,
+                    privacyScreen = false,
+                    cameraFacing = callbacks.getCameraFacing(),
+                    torchEnabled = callbacks.isTorchEnabled(),
+                    micEnabled = callbacks.isMicEnabled(),
+                    mediaSource = "camera",
+                ),
+            ),
+        )
     }
 
     private fun sendError(conn: WebSocket, code: String, message: String, recoverable: Boolean, retryAfterSeconds: Int? = null) {

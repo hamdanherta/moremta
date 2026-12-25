@@ -11,6 +11,7 @@ import { WindowsInputInjector } from './windowsInput';
 import {
   BINARY_TYPE_VIDEO,
   createEnvelope,
+  encodeAudioPcmFrame,
   FLAG_EMERGENCY_JPEG,
   FLAG_KEYFRAME,
   isProtocolVersionCompatible,
@@ -43,6 +44,8 @@ export interface HostServerStatus {
   connectedClientIp: string | null;
   pendingAuth: IncomingHostAuthPrompt | null;
   chatMessages: HostChatMessage[];
+  hostCameraRequested: boolean;
+  hostMicRequested: boolean;
 }
 
 interface PendingDecision {
@@ -69,6 +72,9 @@ export class WindowsWssHost {
   private sessionAllowInput = true;
   private sessionAllowClipboard = true;
   private frameSeq = 0;
+  private audioSeq = 0;
+  private mediaSource: 'screen' | 'camera' = 'screen';
+  private micEnabled = false;
   private certFp = '';
   private pendingDecision: PendingDecision | null = null;
   private selectedMonitorIndex = 0;
@@ -84,6 +90,8 @@ export class WindowsWssHost {
     connectedClientIp: null,
     pendingAuth: null,
     chatMessages: [],
+    hostCameraRequested: false,
+    hostMicRequested: false,
   };
 
   constructor(
@@ -414,6 +422,38 @@ export class WindowsWssHost {
             this.inputLocked = !this.inputLocked;
             this.inputInjector.setInputLocked(this.inputLocked);
             this.sendMonitorsState(ws);
+          } else if (action === 'set_media_source') {
+            const nextSrc = p.source === 'camera' ? 'camera' : 'screen';
+            this.mediaSource = nextSrc;
+            if (nextSrc === 'camera') {
+              this.stopCaptureLoop();
+            } else {
+              this.startCaptureLoop();
+            }
+            this.updateStatus({ ...this.status, hostCameraRequested: nextSrc === 'camera' });
+            this.sendJson(ws, 'host_state', {
+              screenLocked: false,
+              captureActive: true,
+              captureMode: nextSrc === 'camera' ? 'camera_mic' : 'emergency_screenshot',
+              accessibilityActive: true,
+              viewOnly: this.store.getState().settings.hostViewOnly,
+              privacyScreen: this.privacyScreenActive,
+              mediaSource: nextSrc,
+              micEnabled: this.micEnabled,
+            });
+          } else if (action === 'set_mic_enabled') {
+            this.micEnabled = typeof p.enabled === 'boolean' ? p.enabled : !this.micEnabled;
+            this.updateStatus({ ...this.status, hostMicRequested: this.micEnabled });
+            this.sendJson(ws, 'host_state', {
+              screenLocked: false,
+              captureActive: true,
+              captureMode: this.mediaSource === 'camera' ? 'camera_mic' : 'emergency_screenshot',
+              accessibilityActive: true,
+              viewOnly: this.store.getState().settings.hostViewOnly,
+              privacyScreen: this.privacyScreenActive,
+              mediaSource: this.mediaSource,
+              micEnabled: this.micEnabled,
+            });
           }
           break;
         }
@@ -467,7 +507,46 @@ export class WindowsWssHost {
     });
   }
 
+  pushHostCameraJpeg(jpegBytes: Uint8Array, width: number, height: number) {
+    const client = this.activeClient;
+    if (!client || client.readyState !== WebSocket.OPEN || this.mediaSource !== 'camera') return;
+    if (client.bufferedAmount >= 256 * 1024 || jpegBytes.byteLength === 0) return;
+    const packet = Buffer.allocUnsafe(VIDEO_HEADER_SIZE + jpegBytes.byteLength);
+    packet.writeUInt8(BINARY_TYPE_VIDEO, 0);
+    packet.writeUInt8(FLAG_KEYFRAME | FLAG_EMERGENCY_JPEG, 1);
+    packet.writeUInt32BE(this.frameSeq++, 2);
+    packet.writeBigUInt64BE(BigInt(Date.now()) * 1000n, 6);
+    packet.writeUInt32BE(jpegBytes.byteLength, 14);
+    Buffer.from(jpegBytes.buffer, jpegBytes.byteOffset, jpegBytes.byteLength).copy(packet, VIDEO_HEADER_SIZE);
+    client.send(packet);
+    if (this.frameSeq === 1 && width > 0 && height > 0) {
+      this.sendJson(client, 'video_config', {
+        codec: 'h264',
+        format: 'annexb',
+        width,
+        height,
+        rotation: 0,
+        fps: 15,
+        bitrateBps: 1_500_000,
+        preset: 'balanced',
+      });
+    }
+  }
+
+  pushHostAudioPcm(pcm16Le: Uint8Array, sampleRateHz = 16000) {
+    const client = this.activeClient;
+    if (!client || client.readyState !== WebSocket.OPEN || !this.micEnabled || pcm16Le.byteLength === 0) return;
+    if (client.bufferedAmount >= 256 * 1024) return;
+    const frame = encodeAudioPcmFrame(this.audioSeq++, sampleRateHz, pcm16Le);
+    client.send(frame);
+  }
+
   private cleanupRemoteOverrides() {
+    this.mediaSource = 'screen';
+    this.micEnabled = false;
+    if (this.status.hostCameraRequested || this.status.hostMicRequested) {
+      this.updateStatus({ ...this.status, hostCameraRequested: false, hostMicRequested: false });
+    }
     if (this.privacyScreenActive) {
       this.setPrivacyScreen(false);
     }

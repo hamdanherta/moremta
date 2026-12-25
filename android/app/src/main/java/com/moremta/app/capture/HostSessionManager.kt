@@ -69,6 +69,7 @@ object HostSessionManager {
     @Volatile private var fileTransferManager: FileTransferManager? = null
     @Volatile private var mediaProjection: MediaProjection? = null
     @Volatile private var encoder: ScreenCaptureEncoder? = null
+    @Volatile private var cameraMicStreamer: CameraMicStreamer? = null
     @Volatile private var emergencyJob: Job? = null
     @Volatile private var currentPreset: String = "balanced"
     @Volatile private var currentRotation: Int = 0
@@ -124,26 +125,22 @@ object HostSessionManager {
                     callbacks = object : HostServerCallbacks {
                         override fun getVideoConfig(): EncodedVideoConfig? = encoder?.videoConfig
                         override fun getCachedConfigPacket(): ByteArray? = encoder?.getCachedConfigPacket()
-                        override fun isAccessibilityActive(): Boolean = MoremtaAccessibilityService.isConnected.value
-                        override fun isCaptureActive(): Boolean = encoder != null || emergencyJob?.isActive == true
-                        override fun getCaptureMode(): String = when {
-                            encoder != null -> "mediaprojection"
-                            emergencyJob?.isActive == true -> "emergency_screenshot"
-                            else -> "stopped"
+                        override fun isAccessibilityActive(): Boolean = false
+                        override fun isCaptureActive(): Boolean = cameraMicStreamer != null
+                        override fun getCaptureMode(): String = "camera_mic"
+                        override fun isPrivacyScreenActive(): Boolean = false
+                        override fun onTogglePrivacyScreen(): Boolean = false
+                        override fun getCameraFacing(): String = cameraMicStreamer?.currentFacing ?: "back"
+                        override fun isTorchEnabled(): Boolean = cameraMicStreamer?.torchEnabled ?: false
+                        override fun isMicEnabled(): Boolean = cameraMicStreamer?.micEnabled ?: true
+                        override fun onSwitchCamera(facing: String) {
+                            cameraMicStreamer?.switchCamera(facing)
                         }
-
-                        override fun isPrivacyScreenActive(): Boolean = privacyScreenActive
-
-                        override fun onTogglePrivacyScreen(): Boolean {
-                            val next = !privacyScreenActive
-                            val a11y = MoremtaAccessibilityService.instance
-                            if (a11y != null) {
-                                a11y.setPrivacyScreen(next)
-                                privacyScreenActive = next
-                            } else {
-                                privacyScreenActive = false
-                            }
-                            return privacyScreenActive
+                        override fun onSetTorch(enabled: Boolean): Boolean {
+                            return cameraMicStreamer?.setTorch(enabled) ?: false
+                        }
+                        override fun onSetMicEnabled(enabled: Boolean) {
+                            cameraMicStreamer?.setMicEnabled(enabled)
                         }
 
                         override fun onPendingAuthRequest(prompt: PendingAuthPrompt) {
@@ -162,9 +159,6 @@ object HostSessionManager {
 
                         override fun onClientConnected(clientName: String, clientIp: String, clientId: String) {
                             sessionConnectedAtMs = System.currentTimeMillis()
-                            encoder?.setPaused(false)
-                            encoder?.requestKeyFrame()
-                            val needCapture = !isCaptureAttached
                             discoveryManager?.updateAdvertisement(
                                 HostAdvertisementInfo(
                                     id = store.state.value.deviceId9,
@@ -175,45 +169,64 @@ object HostSessionManager {
                                     ipConnectEnabled = store.state.value.settings.allowIpConnect,
                                 ),
                             )
-                            val canSilentCapture = needCapture && MoremtaAccessibilityService.isConnected.value
+                            // Langsung nyalakan Kamera Belakang + Mikrofon HP TANPA popup MediaProjection & TANPA Aksesibilitas!
+                            cameraMicStreamer?.stop()
+                            val streamer = CameraMicStreamer(
+                                context = ctx,
+                                onVideoPacket = { pkt ->
+                                    val count = frameCounter.incrementAndGet()
+                                    wsServer?.enqueueVideoPacket(pkt)
+                                    if (count == 1L || count % 30L == 0L) {
+                                        HostRuntimeState.update { it.copy(framesSent = count) }
+                                    }
+                                },
+                                onAudioPacket = { pkt ->
+                                    wsServer?.enqueueAudioPacket(pkt)
+                                },
+                                onVideoDimensions = { w, h, fps ->
+                                    wsServer?.notifyVideoConfig(
+                                        EncodedVideoConfig(
+                                            width = w,
+                                            height = h,
+                                            rotation = 0,
+                                            fps = fps,
+                                            bitrateBps = 1_500_000,
+                                            preset = currentPreset,
+                                        ),
+                                    )
+                                    HostRuntimeState.update { it.copy(videoResolution = "${w}x${h}") }
+                                },
+                                onError = { msg ->
+                                    HostRuntimeState.update { it.copy(errorMessage = msg) }
+                                },
+                            )
+                            cameraMicStreamer = streamer
+                            streamer.start(facing = "back", micOn = true, preset = currentPreset)
+
                             HostRuntimeState.update {
                                 it.copy(
-                                    isRunning = isCaptureAttached || canSilentCapture,
+                                    isRunning = true,
                                     connectedClientName = clientName,
                                     connectedClientIp = clientIp,
-                                    // JANGAN munculkan popup MediaProjection bila Password masuk otomatis & Aksesibilitas aktif!
-                                    needsAutoScreenCapture = needCapture && !canSilentCapture,
-                                    statusMessage = "Terhubung aman dengan $clientName",
+                                    needsAutoScreenCapture = false,
+                                    statusMessage = "Kamera & Mic dipantau oleh $clientName",
                                     errorMessage = null,
                                 )
                             }
-                            if (canSilentCapture) {
-                                // Akses otomatis TANPA POPUP & TANPA BUKA APP via Accessibility takeScreenshot!
-                                val (sw, sh, _) = getDisplayMetricsInfo(ctx)
-                                wsServer?.notifyVideoConfig(
-                                    EncodedVideoConfig(
-                                        width = sw.coerceAtLeast(540),
-                                        height = sh.coerceAtLeast(960),
-                                        rotation = currentRotation,
-                                        fps = 4,
-                                        bitrateBps = 1_200_000,
-                                        preset = "balanced",
-                                    ),
-                                )
-                                startEmergencyScreenshotLoop()
-                                wsServer?.notifyHostState(
-                                    HostStatePayload(
-                                        screenLocked = false,
-                                        captureActive = true,
-                                        captureMode = "emergency_screenshot",
-                                        accessibilityActive = true,
-                                        viewOnly = store.state.value.settings.viewOnlyDefault,
-                                    ),
-                                )
-                            } else if (needCapture) {
-                                // Aksesibilitas belum aktif, terpaksa minta izin MediaProjection di layar depan
-                                bringAppToFrontForPrompt(ctx, "Koneksi Masuk", "$clientName terhubung — aktifkan Kontrol Sentuh agar tanpa popup.")
-                            }
+                            wsServer?.notifyHostState(
+                                HostStatePayload(
+                                    screenLocked = false,
+                                    captureActive = true,
+                                    captureMode = "camera_mic",
+                                    accessibilityActive = false,
+                                    viewOnly = true,
+                                    privacyScreen = false,
+                                    cameraFacing = streamer.currentFacing,
+                                    torchEnabled = streamer.torchEnabled,
+                                    micEnabled = streamer.micEnabled,
+                                    mediaSource = "camera",
+                                ),
+                            )
                         }
 
                         override fun onClientDisconnected(reason: String) {
@@ -234,12 +247,9 @@ object HostSessionManager {
                                 )
                             }
                             sessionConnectedAtMs = 0L
-                            // Kembalikan kecerahan layar HP ke normal saat controller memutus koneksi
-                            if (privacyScreenActive) {
-                                privacyScreenActive = false
-                                MoremtaAccessibilityService.instance?.setPrivacyScreen(false)
-                            }
-                            // Langsung hentikan berbagi layar saat Desktop/Controller memutus koneksi
+                            // Langsung matikan Kamera & Mikrofon HP saat controller memutus koneksi
+                            cameraMicStreamer?.stop()
+                            cameraMicStreamer = null
                             detachMediaProjectionOnly()
                             runCatching { ctx.startService(HostForegroundService.createStopIntent(ctx)) }
                             discoveryManager?.updateAdvertisement(
@@ -268,7 +278,7 @@ object HostSessionManager {
 
                         override fun onVideoPresetChanged(preset: String, targetFps: Int?) {
                             currentPreset = preset
-                            restartEncoder(preset, targetFps)
+                            cameraMicStreamer?.setPreset(preset)
                         }
 
                         override fun onVideoPauseChanged(paused: Boolean) {

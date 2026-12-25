@@ -14,6 +14,7 @@ object BinaryFrameCodec {
     const val TYPE_FILE_CHUNK: Byte = 0x03
 
     const val VIDEO_HEADER_SIZE = 18
+    const val AUDIO_HEADER_SIZE = 10
     const val FILE_CHUNK_HEADER_SIZE = 29
 
     const val FLAG_KEYFRAME: Int = 0x01
@@ -127,6 +128,44 @@ object BinaryFrameCodec {
         buffer.putInt(payload.size)
         buffer.put(payload)
         return out
+    }
+
+    data class AudioPcmPacket(
+        val flags: Int,
+        val seq: Int,
+        val sampleRateHz: Int,
+        val pcm16Le: ByteArray,
+    )
+
+    fun encodeAudioPcm(
+        seq: Int,
+        sampleRateHz: Int,
+        pcm16Le: ByteArray,
+        flags: Int = 0,
+    ): ByteArray {
+        val out = ByteArray(AUDIO_HEADER_SIZE + pcm16Le.size)
+        val buffer = ByteBuffer.wrap(out).order(ByteOrder.BIG_ENDIAN)
+        buffer.put(TYPE_AUDIO)
+        buffer.put((flags and 0xFF).toByte())
+        buffer.putInt(seq)
+        buffer.putInt(sampleRateHz)
+        buffer.put(pcm16Le)
+        return out
+    }
+
+    fun decodeAudioPcm(bytes: ByteArray): AudioPcmPacket {
+        require(bytes.size >= AUDIO_HEADER_SIZE) {
+            "Frame audio terlalu pendek: ${bytes.size}"
+        }
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+        val type = buffer.get()
+        require(type == TYPE_AUDIO) { "Bukan frame audio: $type" }
+        val flags = buffer.get().toInt() and 0xFF
+        val seq = buffer.getInt()
+        val sampleRateHz = buffer.getInt()
+        val pcm = ByteArray(bytes.size - AUDIO_HEADER_SIZE)
+        buffer.get(pcm)
+        return AudioPcmPacket(flags = flags, seq = seq, sampleRateHz = sampleRateHz, pcm16Le = pcm)
     }
 
     fun decodeFileChunk(bytes: ByteArray): FileChunkPacket {

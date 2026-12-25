@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '2.4.1',
+  appVersion: '3.0.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -39,8 +39,19 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
   sendGesture: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-gesture', payload),
   sendTouch: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-touch', payload),
   sendKey: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-key', payload),
-  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number; monitorIndex?: number }) =>
-    ipcRenderer.send('moremta:video-control', payload),
+  sendVideoControl: (payload: {
+    action: string;
+    preset?: string;
+    targetFps?: number;
+    monitorIndex?: number;
+    facing?: string;
+    enabled?: boolean;
+    source?: string;
+  }) => ipcRenderer.send('moremta:video-control', payload),
+  hostPushCameraJpeg: (bytes: Uint8Array, width: number, height: number) =>
+    ipcRenderer.send('moremta:host-push-camera-jpeg', { bytes, width, height }),
+  hostPushAudioPcm: (bytes: Uint8Array, sampleRateHz: number) =>
+    ipcRenderer.send('moremta:host-push-audio-pcm', { bytes, sampleRateHz }),
 
   sendClipboard: () => ipcRenderer.invoke('moremta:clipboard-send'),
   pickAndSendFile: () => ipcRenderer.invoke('moremta:pick-and-send-file'),
@@ -72,6 +83,11 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
     const handler = (_e: unknown, bytes: Uint8Array) => cb(bytes);
     ipcRenderer.on('moremta:video-packet', handler);
     return () => ipcRenderer.removeListener('moremta:video-packet', handler);
+  },
+  onAudioPacket: (cb: (bytes: Uint8Array) => void) => {
+    const handler = (_e: unknown, bytes: Uint8Array) => cb(bytes);
+    ipcRenderer.on('moremta:audio-packet', handler);
+    return () => ipcRenderer.removeListener('moremta:audio-packet', handler);
   },
   onClipboardReceived: (cb: (text: string) => void) => {
     const handler = (_e: unknown, text: string) => cb(text);

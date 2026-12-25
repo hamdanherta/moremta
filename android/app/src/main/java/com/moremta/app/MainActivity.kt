@@ -67,13 +67,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
@@ -82,6 +86,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode2
@@ -89,6 +95,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -234,7 +241,7 @@ class MainActivity : ComponentActivity() {
         passwordStore = SecurePasswordStore(filesDir)
         remoteClient = AndroidRemoteClient(store)
         discoveryScanner = LanDiscoveryManager(this, store.state.value.settings.udpDiscoveryPort)
-        StandbyForegroundService.ensureRunning(this)
+        StandbyForegroundService.ensureRunning(this, includeMediaTypes = true)
         HostSessionManager.ensureStandbyListening(this)
 
         setContent {
@@ -267,6 +274,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HostRuntimeState.refreshLocalIp()
+        StandbyForegroundService.ensureRunning(this, includeMediaTypes = true)
     }
 
     override fun onDestroy() {
@@ -288,7 +296,12 @@ private fun MoremtaMainApp(
     val hostState by HostRuntimeState.state.collectAsState()
     val controllerState by remoteClient.state.collectAsState()
     val discoveredDevices by discoveryScanner.devices.collectAsState()
-    val a11yActive by MoremtaAccessibilityService.isConnected.collectAsState()
+    var cameraGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var micGranted by remember {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
 
     val isEn = appState.settings.language == "en"
     val isSystemDark = isSystemInDarkTheme()
@@ -314,29 +327,40 @@ private fun MoremtaMainApp(
         certFingerprint = fp
     }
 
-    val notificationPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) {}
-
-    val projectionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            val intent = HostForegroundService.createStartIntent(
-                context = context,
-                resultCode = result.resultCode,
-                resultData = result.data!!,
-                port = appState.settings.tcpPort,
-            )
-            ContextCompat.startForegroundService(context, intent)
-        } else {
-            HostRuntimeState.respondAuth(false)
-            Toast.makeText(
-                context,
-                if (isEn) "Screen capture permission denied." else "Izin tangkap layar ditolak.",
-                Toast.LENGTH_SHORT,
-            ).show()
+    val mediaPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        cameraGranted = results[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        micGranted = results[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        if (cameraGranted || micGranted) {
+            StandbyForegroundService.ensureRunning(context, includeMediaTypes = true)
         }
+    }
+
+    LaunchedEffect(Unit) {
+        val needed = buildList {
+            if (!cameraGranted) add(Manifest.permission.CAMERA)
+            if (!micGranted) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            mediaPermLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    val requestCameraMicPerms: () -> Unit = {
+        val perms = buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        mediaPermLauncher.launch(perms.toTypedArray())
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -364,17 +388,6 @@ private fun MoremtaMainApp(
             )
         } else {
             discoveryScanner.stopScanning()
-        }
-    }
-
-    // Mode langsung pribadi: koneksi masuk langsung tersambung tanpa modal Terima/Tolak.
-    // Hanya dialog sistem Android (MediaProjection) yang muncul bila Aksesibilitas belum aktif.
-    LaunchedEffect(hostState.needsAutoScreenCapture) {
-        if (hostState.needsAutoScreenCapture && !HostSessionManager.isCaptureAttached) {
-            val pm = context.getSystemService(MediaProjectionManager::class.java)
-            if (pm != null) {
-                projectionLauncher.launch(pm.createScreenCaptureIntent())
-            }
         }
     }
 
@@ -535,20 +548,16 @@ private fun MoremtaMainApp(
                         appState = appState,
                         hostState = hostState,
                         discoveredDevices = discoveredDevices,
-                        a11yActive = a11yActive,
+                        cameraGranted = cameraGranted,
+                        micGranted = micGranted,
                         isEn = isEn,
                         isDarkTheme = isDarkTheme,
                         onToggleDayNight = onToggleDayNight,
                         onCopyId = { copyText(context, appState.deviceId9, "ID Moremta") },
                         onShowQr = { showQrDialog = true },
-                        onToggleViewOnly = { enabled ->
-                            store.updateSettings { it.copy(viewOnlyDefault = enabled) }
-                        },
+                        onRequestCameraMic = requestCameraMicPerms,
                         onStopHost = {
-                            context.startService(HostForegroundService.createStopIntent(context))
-                        },
-                        onOpenA11y = {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            HostSessionManager.detachMediaProjectionOnly()
                         },
                         onSendClipboard = {
                             val ok = HostRuntimeState.sendClipboardFromHost(context)
@@ -635,6 +644,10 @@ private fun MoremtaMainApp(
                         onSwitchMonitor = { remoteClient.switchMonitor(it) },
                         onTogglePrivacy = { remoteClient.togglePrivacyScreen() },
                         onToggleLockInput = { remoteClient.toggleLockInput() },
+                        onSetMediaSource = { remoteClient.setMediaSource(it) },
+                        onSetMicEnabled = { remoteClient.setMicEnabled(it) },
+                        onSwitchCamera = { remoteClient.switchCamera(it) },
+                        onToggleTorch = { remoteClient.toggleTorch() },
                         onSendChat = { remoteClient.sendChat(it) },
                         onDisconnect = { remoteClient.disconnect() },
                     )
@@ -657,7 +670,9 @@ private fun MoremtaMainApp(
                     3 -> SettingsMonochromeScreen(
                         appState = appState,
                         passwordStore = passwordStore,
-                        a11yActive = a11yActive,
+                        cameraGranted = cameraGranted,
+                        micGranted = micGranted,
+                        onRequestCameraMic = requestCameraMicPerms,
                         localIp = hostState.localIp,
                         certFp = certFingerprint,
                         isEn = isEn,
@@ -726,15 +741,15 @@ private fun HostMonochromeScreen(
     appState: PersistedAppState,
     hostState: HostRuntimeUiState,
     discoveredDevices: List<DiscoveredDevice>,
-    a11yActive: Boolean,
+    cameraGranted: Boolean,
+    micGranted: Boolean,
     isEn: Boolean,
     isDarkTheme: Boolean,
     onToggleDayNight: () -> Unit,
     onCopyId: () -> Unit,
     onShowQr: () -> Unit,
-    onToggleViewOnly: (Boolean) -> Unit,
+    onRequestCameraMic: () -> Unit,
     onStopHost: () -> Unit,
-    onOpenA11y: () -> Unit,
     onSendClipboard: () -> Unit,
     onPickFileToSend: () -> Unit,
     onQuickConnectDevice: (SavedDevice) -> Unit,
@@ -900,37 +915,40 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // 2-Column Paired Toggle Cards (View Only & Accessibility)
+        // 2-Column Status Cards: Kamera & Mikrofon HP (tanpa MediaProjection & tanpa Aksesibilitas!)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TactileCard(modifier = Modifier.weight(1f)) {
+            TactileCard(modifier = Modifier.weight(1f), onClick = onRequestCameraMic) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SquircleIcon(Icons.Default.Visibility)
-                        Switch(
-                            checked = appState.settings.viewOnlyDefault,
-                            onCheckedChange = onToggleViewOnly,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            ),
-                        )
+                        SquircleIcon(Icons.Default.Videocam)
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (cameraGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        ) {
+                            Text(
+                                text = if (cameraGranted) "On" else "Off",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (cameraGranted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                     Column {
                         Text(
-                            text = if (isEn) "View Only" else "Lihat Saja",
+                            text = if (isEn) "Camera" else "Kamera HP",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (isEn) "Block touch input" else "Blokir sentuhan",
+                            text = if (cameraGranted) (if (isEn) "Front & Back ready" else "Depan & Belakang siap") else (if (isEn) "Tap to allow" else "Ketuk izinkan"),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -938,35 +956,35 @@ private fun HostMonochromeScreen(
                 }
             }
 
-            TactileCard(modifier = Modifier.weight(1f), onClick = onOpenA11y) {
+            TactileCard(modifier = Modifier.weight(1f), onClick = onRequestCameraMic) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SquircleIcon(Icons.Default.TouchApp)
+                        SquircleIcon(Icons.Default.Mic)
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (a11yActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (micGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                         ) {
                             Text(
-                                text = if (a11yActive) "On" else "Off",
+                                text = if (micGranted) "On" else "Off",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (a11yActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (micGranted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
                     Column {
                         Text(
-                            text = if (isEn) "Touch Control" else "Kontrol Sentuh",
+                            text = if (isEn) "Microphone" else "Mikrofon HP",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (a11yActive) (if (isEn) "Active" else "Aktif") else (if (isEn) "Tap to enable" else "Ketuk aktifkan"),
+                            text = if (micGranted) (if (isEn) "Ready" else "Siap dipantau") else (if (isEn) "Tap to allow" else "Ketuk izinkan"),
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1147,6 +1165,10 @@ private fun ControllerMonochromeScreen(
     onSwitchMonitor: (Int) -> Unit,
     onTogglePrivacy: () -> Unit,
     onToggleLockInput: () -> Unit,
+    onSetMediaSource: (String) -> Unit,
+    onSetMicEnabled: (Boolean) -> Unit,
+    onSwitchCamera: (String) -> Unit,
+    onToggleTorch: () -> Unit,
     onSendChat: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -1683,20 +1705,74 @@ private fun ControllerMonochromeScreen(
                             tint = if (controllerState.chatMessages.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    // Tombol Gelapkan Layar target — berlaku untuk kontrol PC Windows maupun HP Android!
-                    IconButton(onClick = onTogglePrivacy) {
-                        Icon(
-                            if (controllerState.privacyScreen) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Gelapkan Layar Target",
-                            tint = if (controllerState.privacyScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
                     if (isWindowsTarget) {
+                        // Tombol switch Layar PC <-> Kamera Webcam PC
+                        OutlinedButton(
+                            onClick = {
+                                val next = if (controllerState.mediaSource == "camera") "screen" else "camera"
+                                onSetMediaSource(next)
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Icon(
+                                if (controllerState.mediaSource == "camera") Icons.Default.DesktopWindows else Icons.Default.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                if (controllerState.mediaSource == "camera") "Layar PC" else "Kamera PC",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        // Tombol dengar Mic Laptop
+                        IconButton(onClick = { onSetMicEnabled(!controllerState.micEnabled) }) {
+                            Icon(
+                                if (controllerState.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                                contentDescription = "Mikrofon PC",
+                                tint = if (controllerState.micEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        IconButton(onClick = onTogglePrivacy) {
+                            Icon(
+                                if (controllerState.privacyScreen) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Gelapkan Layar PC",
+                                tint = if (controllerState.privacyScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                         IconButton(onClick = onToggleLockInput) {
                             Icon(
                                 Icons.Default.Lock,
                                 contentDescription = "Kunci Input PC",
                                 tint = if (controllerState.inputLocked) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    } else {
+                        // HP -> HP: Kontrol Kamera Depan/Belakang + Flash + Mic
+                        IconButton(onClick = {
+                            onSwitchCamera(if (controllerState.cameraFacing == "back") "front" else "back")
+                        }) {
+                            Icon(
+                                Icons.Default.Cameraswitch,
+                                contentDescription = "Ganti Kamera",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(onClick = onToggleTorch) {
+                            Icon(
+                                if (controllerState.torchEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                contentDescription = "Senter",
+                                tint = if (controllerState.torchEnabled) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        IconButton(onClick = { onSetMicEnabled(!controllerState.micEnabled) }) {
+                            Icon(
+                                if (controllerState.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                                contentDescription = "Mikrofon HP",
+                                tint = if (controllerState.micEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -2030,7 +2106,9 @@ private fun FilesAndHistoryMonochromeScreen(
 private fun SettingsMonochromeScreen(
     appState: PersistedAppState,
     passwordStore: SecurePasswordStore,
-    a11yActive: Boolean,
+    cameraGranted: Boolean,
+    micGranted: Boolean,
+    onRequestCameraMic: () -> Unit,
     localIp: String,
     certFp: String,
     isEn: Boolean,
@@ -2239,9 +2317,8 @@ private fun SettingsMonochromeScreen(
 
         // 5. Wizard Izin & Diagnosa
         SettingsGroupCard(if (isEn) "5. Permissions & Diagnostics" else "5. Wizard Izin & Diagnosa") {
-            PermissionRow(if (isEn) "Accessibility Service" else "Layanan Aksesibilitas", a11yActive) {
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
+            PermissionRow(if (isEn) "Camera Permission" else "Izin Kamera (Depan & Belakang)", cameraGranted, onRequestCameraMic)
+            PermissionRow(if (isEn) "Microphone Permission" else "Izin Mikrofon", micGranted, onRequestCameraMic)
             PermissionRow(if (isEn) "Overlay Popup" else "Izin Overlay Popup", overlayGranted) {
                 context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
             }
