@@ -170,7 +170,32 @@ object HostSessionManager {
                                 )
                             }
                             if (needCapture) {
-                                bringAppToFrontForPrompt(ctx, "Koneksi Password Diterima", "$clientName terhubung otomatis — ketuk untuk mulai berbagi layar.")
+                                // Jika login otomatis via Password & MediaProjection belum aktif:
+                                // langsung kirim stream via Accessibility takeScreenshot agar layar HP LANGSUNG tampil di desktop (tidak hitam)!
+                                if (MoremtaAccessibilityService.isConnected.value) {
+                                    val (sw, sh, _) = getDisplayMetricsInfo(ctx)
+                                    wsServer?.notifyVideoConfig(
+                                        EncodedVideoConfig(
+                                            width = sw.coerceAtLeast(720),
+                                            height = sh.coerceAtLeast(1280),
+                                            rotation = currentRotation,
+                                            fps = 6,
+                                            bitrateBps = 1_500_000,
+                                            preset = "balanced",
+                                        ),
+                                    )
+                                    startEmergencyScreenshotLoop()
+                                    wsServer?.notifyHostState(
+                                        HostStatePayload(
+                                            screenLocked = false,
+                                            captureActive = true,
+                                            captureMode = "emergency_screenshot",
+                                            accessibilityActive = true,
+                                            viewOnly = store.state.value.settings.viewOnlyDefault,
+                                        ),
+                                    )
+                                }
+                                bringAppToFrontForPrompt(ctx, "Koneksi Password Diterima", "$clientName terhubung otomatis — ketuk untuk kualitas 60 FPS.")
                             }
                         }
 
@@ -498,7 +523,7 @@ object HostSessionManager {
                         wsServer?.enqueueVideoPacket(pkt)
                     }
                 }
-                delay(1100L)
+                delay(180L)
             }
         }
     }

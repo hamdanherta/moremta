@@ -12,7 +12,21 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
+
+// Single-Instance Lock: jika Moremta.exe sudah berjalan di System Tray, buka jendela yang sudah ada (anti EADDRINUSE!)
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 let mainWindow: BrowserWindow | null = null;
 let savedNormalBounds: Electron.Rectangle | null = null;

@@ -115,6 +115,9 @@ export class WindowsWssHost {
 
     const httpsSrv = https.createServer({ key: keyPem, cert: certPem });
     const wss = new WebSocketServer({ server: httpsSrv });
+    wss.on('error', (err) => {
+      this.store.appendLog(`Windows Host WSS socket error: ${err.message}`);
+    });
 
     wss.on('connection', (ws, req) => {
       const urlPath = (req.url || '').split('?')[0];

@@ -276,9 +276,10 @@ declare global {
 type NavTab = 'remote' | 'files' | 'history' | 'settings';
 
 function formatId9(raw: string): string {
-  const d = raw.replace(/\D/g, '');
-  if (d.length !== 9) return raw;
-  return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6, 9)}`;
+  const d = raw.replace(/\D/g, '').slice(0, 9);
+  if (d.length <= 3) return d;
+  if (d.length <= 6) return `${d.slice(0, 3)} ${d.slice(3)}`;
+  return `${d.slice(0, 3)} ${d.slice(3, 6)} ${d.slice(6)}`;
 }
 
 function formatBytes(bytes: number): string {
@@ -916,7 +917,7 @@ export default function App() {
             </p>
           </div>
 
-          {/* Day/Night Quick Toggle + Full-Pill 9-Digit ID Quick Connect Bar */}
+          {/* Day/Night Quick Toggle di Header (input ID 9 digit dipindah ke Dasbor) */}
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
@@ -936,27 +937,6 @@ export default function App() {
                 </>
               )}
             </button>
-            <form onSubmit={handleConnectById} className="flex items-center gap-2.5">
-              <div className="flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-4 py-2 shadow-xs">
-                <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
-                <input
-                  ref={idInputRef}
-                  type="text"
-                  aria-label="ID 9 Digit Perangkat"
-                  value={targetIdInput}
-                  onChange={(e) => setTargetIdInput(e.target.value)}
-                  placeholder={isEn ? 'Enter 9-digit ID...' : 'Masukkan ID 9 digit...'}
-                  className="tabular-nums w-44 bg-transparent text-[13.5px] font-medium text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={isResolvingId}
-                className="btn-capsule-primary px-5 py-2.5 text-[13px] font-semibold"
-              >
-                {isResolvingId ? (isEn ? 'Searching...' : 'Mencari...') : isEn ? 'Connect' : 'Hubungkan'}
-              </button>
-            </form>
           </div>
         </header>
         )}
@@ -1020,6 +1000,35 @@ export default function App() {
                       <span>QR Code</span>
                     </button>
                   </div>
+                </section>
+
+                {/* Panel 1.5: Sambung via ID 9 Digit langsung di Dasbor (otomatis spasi tiap 3 angka!) */}
+                <section className="workspace-panel p-5">
+                  <h3 className="mb-3 text-[15px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'Connect via 9-Digit ID' : 'Sambung via ID 9 Digit'}
+                  </h3>
+                  <form onSubmit={handleConnectById} className="flex flex-wrap items-center gap-2.5">
+                    <div className="flex flex-1 min-w-[220px] items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5">
+                      <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+                      <input
+                        ref={idInputRef}
+                        type="text"
+                        inputMode="numeric"
+                        aria-label="ID 9 Digit Perangkat"
+                        value={targetIdInput}
+                        onChange={(e) => setTargetIdInput(formatId9(e.target.value))}
+                        placeholder={isEn ? 'Example: 542 991 905' : 'Contoh: 542 991 905'}
+                        className="tabular-nums w-full bg-transparent font-mono text-[14.5px] font-semibold tracking-wider text-[var(--ink-primary)] placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-[var(--ink-muted)] focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isResolvingId}
+                      className="btn-capsule-primary px-6 py-2.5 text-[13px] font-semibold"
+                    >
+                      {isResolvingId ? (isEn ? 'Searching...' : 'Mencari...') : isEn ? 'Connect' : 'Hubungkan'}
+                    </button>
+                  </form>
                 </section>
 
                 {/* Panel 2: Perangkat Tersimpan (bukan deteksi otomatis — bisa sambung, ganti nama & hapus!) */}

@@ -137,10 +137,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -618,6 +621,35 @@ private fun MoremtaMainApp(
                                 null,
                             )
                         },
+                        onConnectById = { digits ->
+                            if (digits == appState.deviceId9) {
+                                Toast.makeText(
+                                    context,
+                                    if (isEn) "That is this phone's own ID." else "ID ini milik HP Anda sendiri. Masukkan ID perangkat lain.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else {
+                                val live = discoveredDevices.firstOrNull { it.id == digits }
+                                val saved = appState.savedDevices.firstOrNull { it.deviceId9 == digits }
+                                when {
+                                    live != null -> {
+                                        selectedTab = 1
+                                        remoteClient.connect(live.ip, live.port, "id", live.id, null)
+                                    }
+                                    saved != null && saved.lastIp.isNotBlank() -> {
+                                        selectedTab = 1
+                                        remoteClient.connect(saved.lastIp, saved.port, "id", saved.deviceId9, null)
+                                    }
+                                    else -> {
+                                        Toast.makeText(
+                                            context,
+                                            if (isEn) "Device ID not found on Wi-Fi yet." else "ID belum ditemukan di Wi-Fi. Pastikan perangkat aktif di jaringan sama.",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            }
+                        },
                         onRenameSavedDevice = { id, newName -> store.renameSavedDevice(id, newName) },
                         onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
                     )
@@ -757,9 +789,12 @@ private fun HostMonochromeScreen(
     onSendClipboard: () -> Unit,
     onPickFileToSend: () -> Unit,
     onQuickConnectDevice: (SavedDevice) -> Unit,
+    onConnectById: (String) -> Unit,
     onRenameSavedDevice: (String, String) -> Unit,
     onDeleteSavedDevice: (String) -> Unit,
 ) {
+    val ctx = LocalContext.current
+    var dashIdField by remember { mutableStateOf(TextFieldValue("")) }
     var renameTarget by remember { mutableStateOf<SavedDevice?>(null) }
     var renameDraft by remember { mutableStateOf("") }
 
@@ -1049,7 +1084,46 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Perangkat Tersimpan (otomatis tersimpan saat pernah terhubung — bisa sambung, ganti nama & hapus!)
+        // Sambung via ID 9 Digit langsung di Dasbor (otomatis spasi setiap 3 angka!)
+        TactileCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isEn) "Connect via 9-Digit ID" else "Sambung via ID 9 Digit",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
+                OutlinedTextField(
+                    value = dashIdField,
+                    onValueChange = { next ->
+                        val formatted = formatTypingId9(next.text)
+                        dashIdField = TextFieldValue(formatted, selection = TextRange(formatted.length))
+                    },
+                    label = { Text("ID 9 Digit (contoh: 230 008 292)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = {
+                        val digits = CryptoUtils.normalizeDeviceId9(dashIdField.text)
+                        if (digits.length == 9) {
+                            onConnectById(digits)
+                        } else {
+                            Toast.makeText(
+                                ctx,
+                                if (isEn) "Enter 9 digits." else "Masukkan 9 digit ID perangkat.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(if (isEn) "Connect via ID" else "Hubungkan via ID", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // Perangkat Tersimpan (layout 2-baris rapi, tidak sempit/terpotong!)
         Text(
             text = if (isEn) "Saved Devices (${appState.savedDevices.size})" else "Perangkat Tersimpan (${appState.savedDevices.size})",
             fontSize = 15.sp,
@@ -1058,7 +1132,7 @@ private fun HostMonochromeScreen(
         if (appState.savedDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = if (isEn) "No saved devices yet. Connect via 9-digit ID in Control tab." else "Belum ada perangkat tersimpan. Hubungkan via ID 9 digit di tab Kontrol.",
+                    text = if (isEn) "No saved devices yet. Connect via 9-digit ID above." else "Belum ada perangkat tersimpan. Hubungkan via ID 9 digit di atas.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
@@ -1066,45 +1140,16 @@ private fun HostMonochromeScreen(
             }
         } else {
             appState.savedDevices.forEach { dev ->
-                TactileCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            SquircleIcon(Icons.Default.PhoneAndroid)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(dev.name, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                Text(
-                                    "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(onClick = {
-                                renameTarget = dev
-                                renameDraft = dev.name
-                            }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Ganti Nama", modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { onDeleteSavedDevice(dev.deviceId9) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                            }
-                            Button(
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                onClick = { onQuickConnectDevice(dev) },
-                            ) {
-                                Text(if (isEn) "Connect" else "Sambung", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
+                SavedDeviceCardItem(
+                    dev = dev,
+                    isEn = isEn,
+                    onConnect = { onQuickConnectDevice(dev) },
+                    onRename = {
+                        renameTarget = dev
+                        renameDraft = dev.name
+                    },
+                    onDelete = { onDeleteSavedDevice(dev.deviceId9) },
+                )
             }
         }
     }
@@ -1156,7 +1201,7 @@ private fun ControllerMonochromeScreen(
     onSendChat: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
-    var targetIdDraft by remember { mutableStateOf("") }
+    var targetIdDraft by remember { mutableStateOf(TextFieldValue("")) }
     var authPassword by remember { mutableStateOf("") }
     var showAuthPassword by remember { mutableStateOf(false) }
     var rememberDevice by remember { mutableStateOf(true) }
@@ -1880,51 +1925,22 @@ private fun ControllerMonochromeScreen(
         } else {
             savedDevices.forEach { dev ->
                 val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
-                TactileCard(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            SquircleIcon(Icons.Default.PhoneAndroid)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(dev.name, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
-                                Text(
-                                    "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(onClick = {
-                                ctrlRenameTarget = dev
-                                ctrlRenameDraft = dev.name
-                            }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Ganti Nama", modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { onDeleteSavedDevice(dev.deviceId9) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                            }
-                            Button(
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                onClick = {
-                                    onConnect(live?.ip ?: dev.lastIp, live?.port ?: dev.port, "id", dev.deviceId9, null)
-                                },
-                            ) {
-                                Text(if (isEn) "Connect" else "Sambung", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
+                SavedDeviceCardItem(
+                    dev = dev,
+                    isEn = isEn,
+                    onConnect = {
+                        onConnect(live?.ip ?: dev.lastIp, live?.port ?: dev.port, "id", dev.deviceId9, null)
+                    },
+                    onRename = {
+                        ctrlRenameTarget = dev
+                        ctrlRenameDraft = dev.name
+                    },
+                    onDelete = { onDeleteSavedDevice(dev.deviceId9) },
+                )
             }
         }
 
-        // Sambung via ID 9 Digit (bisa ke Windows PC maupun HP Android lain!)
+        // Sambung via ID 9 Digit (otomatis spasi setiap 3 angka)
         TactileCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -1934,7 +1950,10 @@ private fun ControllerMonochromeScreen(
                 )
                 OutlinedTextField(
                     value = targetIdDraft,
-                    onValueChange = { targetIdDraft = it },
+                    onValueChange = { next ->
+                        val formatted = formatTypingId9(next.text)
+                        targetIdDraft = TextFieldValue(formatted, selection = TextRange(formatted.length))
+                    },
                     label = { Text("ID 9 Digit (contoh: 230 008 292)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -1942,7 +1961,7 @@ private fun ControllerMonochromeScreen(
                 Button(
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
-                        val digits = CryptoUtils.normalizeDeviceId9(targetIdDraft)
+                        val digits = CryptoUtils.normalizeDeviceId9(targetIdDraft.text)
                         if (digits == myDeviceId9) {
                             Toast.makeText(
                                 ctx,
@@ -1952,8 +1971,11 @@ private fun ControllerMonochromeScreen(
                             return@Button
                         }
                         val match = discoveredDevices.firstOrNull { it.id == digits }
+                        val saved = savedDevices.firstOrNull { it.deviceId9 == digits }
                         if (match != null) {
                             onConnect(match.ip, match.port, "id", match.id, null)
+                        } else if (saved != null && saved.lastIp.isNotBlank()) {
+                            onConnect(saved.lastIp, saved.port, "id", saved.deviceId9, null)
                         } else {
                             Toast.makeText(
                                 ctx,
@@ -2470,6 +2492,84 @@ private fun PermissionRow(label: String, granted: Boolean, onOpen: () -> Unit) {
         TextButton(onClick = onOpen) {
             Text(if (granted) "OK" else "Atur")
         }
+    }
+}
+
+@Composable
+private fun SavedDeviceCardItem(
+    dev: SavedDevice,
+    isEn: Boolean,
+    onConnect: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    TactileCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SquircleIcon(Icons.Default.PhoneAndroid)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = dev.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
+                        fontSize = 12.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = onConnect,
+                    modifier = Modifier.weight(1f).height(40.dp),
+                ) {
+                    Text(if (isEn) "Connect" else "Sambung", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    onClick = onRename,
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Ganti Nama", modifier = Modifier.size(16.dp))
+                }
+                OutlinedButton(
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    onClick = onDelete,
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+private fun formatTypingId9(raw: String): String {
+    val digits = raw.filter { it.isDigit() }.take(9)
+    return when {
+        digits.length <= 3 -> digits
+        digits.length <= 6 -> "${digits.substring(0, 3)} ${digits.substring(3)}"
+        else -> "${digits.substring(0, 3)} ${digits.substring(3, 6)} ${digits.substring(6)}"
     }
 }
 
