@@ -10,9 +10,9 @@ import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
 import { WindowsStore } from './store';
 import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
-import { WindowsWssHost } from './wssHost';
+import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '3.2.0';
+const APP_VERSION = '3.3.0';
 
 function getTailscaleIpv4(): string | null {
   const ifaces = os.networkInterfaces();
@@ -153,6 +153,7 @@ function registerIpc() {
   ipcMain.handle('moremta:regenerate-id', () => {
     const next = store.regenerateDeviceId9();
     syncHostAdvertisement();
+    wssHost.reconnectRelay();
     return next;
   });
 
@@ -244,20 +245,25 @@ function registerIpc() {
     if (clean.length !== 9) {
       return { ok: false, error: 'Masukkan ID 9 digit (contoh: 482 917 305) atau IP Tailscale (contoh: 100.x.x.x).' };
     }
-    const found = await discovery.resolveById(clean, 4500);
-    if (!found) {
-      return {
-        ok: false,
-        error: `Perangkat dengan ID ${clean} tidak ditemukan di Wi-Fi lokal. Untuk beda jaringan (4G/5G), masukkan IP Tailscale HP (100.x.x.x).`,
-      };
+    const found = await discovery.resolveById(clean, 1500);
+    if (found) {
+      wssClient.connect({
+        ip: found.ip,
+        port: found.port,
+        connectMethod: 'id',
+        targetId: found.id,
+      });
+      return { ok: true, ip: found.ip, port: found.port, name: found.name };
     }
+    // Tidak di Wi-Fi lokal -> otomatis sambung lewat Cloudflare Internet Relay (4G/5G/Wi-Fi beda)!
     wssClient.connect({
-      ip: found.ip,
-      port: found.port,
-      connectMethod: 'id',
-      targetId: found.id,
+      ip: 'Cloudflare Relay',
+      port: 443,
+      connectMethod: 'relay',
+      targetId: clean,
+      relayUrl: `${DEFAULT_RELAY_URL}/ws/control?target=${clean}`,
     });
-    return { ok: true, ip: found.ip, port: found.port, name: found.name };
+    return { ok: true, ip: 'Cloudflare Relay', port: 443, name: clean };
   });
 
   ipcMain.handle('moremta:connect-qr', (_e, qrUri: string) => {

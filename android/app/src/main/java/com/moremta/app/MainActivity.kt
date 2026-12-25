@@ -592,13 +592,13 @@ private fun MoremtaMainApp(
                         onQuickConnectDevice = { dev ->
                             val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
                             selectedTab = 1
-                            remoteClient.connect(
-                                live?.ip ?: dev.lastIp,
-                                live?.port ?: dev.port,
-                                "id",
-                                dev.deviceId9,
-                                null,
-                            )
+                            if (live != null) {
+                                remoteClient.connect(live.ip, live.port, "id", dev.deviceId9, null)
+                            } else if (dev.lastIp.startsWith("100.")) {
+                                remoteClient.connect(dev.lastIp, dev.port, "ip", dev.deviceId9, null)
+                            } else {
+                                remoteClient.connectViaRelay(dev.deviceId9)
+                            }
                         },
                         onConnectById = { rawInput ->
                             val trimmed = rawInput.trim()
@@ -618,23 +618,12 @@ private fun MoremtaMainApp(
                                     ).show()
                                 } else {
                                     val live = discoveredDevices.firstOrNull { it.id == digits }
-                                    val saved = appState.savedDevices.firstOrNull { it.deviceId9 == digits }
-                                    when {
-                                        live != null -> {
-                                            selectedTab = 1
-                                            remoteClient.connect(live.ip, live.port, "id", live.id, null)
-                                        }
-                                        saved != null && saved.lastIp.isNotBlank() -> {
-                                            selectedTab = 1
-                                            remoteClient.connect(saved.lastIp, saved.port, "id", saved.deviceId9, null)
-                                        }
-                                        else -> {
-                                            Toast.makeText(
-                                                context,
-                                                if (isEn) "Device ID not found on Wi-Fi yet." else "ID belum ditemukan di Wi-Fi. Pakai IP Tailscale (100.x.x.x) untuk beda jaringan.",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
+                                    selectedTab = 1
+                                    if (live != null) {
+                                        remoteClient.connect(live.ip, live.port, "id", live.id, null)
+                                    } else {
+                                        // Otomatis sambung lewat Cloudflare Internet Relay jika beda Wi-Fi / 4G / 5G!
+                                        remoteClient.connectViaRelay(digits)
                                     }
                                 }
                             }
@@ -655,7 +644,11 @@ private fun MoremtaMainApp(
                         onRenameSavedDevice = { id, newName -> store.renameSavedDevice(id, newName) },
                         onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
                         onConnect = { ip, port, method, targetId, qrFp ->
-                            remoteClient.connect(ip, port, method, targetId, qrFp)
+                            if (method == "relay" && !targetId.isNullOrBlank()) {
+                                remoteClient.connectViaRelay(targetId)
+                            } else {
+                                remoteClient.connect(ip, port, method, targetId, qrFp)
+                            }
                         },
                         onSubmitAuth = { mode, pwd, remember -> remoteClient.submitAuth(mode, pwd, remember) },
                         onRevokeTofu = { hostUuid ->
@@ -1956,7 +1949,13 @@ private fun ControllerMonochromeScreen(
                     dev = dev,
                     isEn = isEn,
                     onConnect = {
-                        onConnect(live?.ip ?: dev.lastIp, live?.port ?: dev.port, "id", dev.deviceId9, null)
+                        if (live != null) {
+                            onConnect(live.ip, live.port, "id", dev.deviceId9, null)
+                        } else if (dev.lastIp.startsWith("100.")) {
+                            onConnect(dev.lastIp, dev.port, "ip", dev.deviceId9, null)
+                        } else {
+                            onConnect("relay", 443, "relay", dev.deviceId9, null)
+                        }
                     },
                     onRename = {
                         ctrlRenameTarget = dev
@@ -2010,17 +2009,11 @@ private fun ControllerMonochromeScreen(
                             return@Button
                         }
                         val match = discoveredDevices.firstOrNull { it.id == digits }
-                        val saved = savedDevices.firstOrNull { it.deviceId9 == digits }
                         if (match != null) {
                             onConnect(match.ip, match.port, "id", match.id, null)
-                        } else if (saved != null && saved.lastIp.isNotBlank()) {
-                            onConnect(saved.lastIp, saved.port, "id", saved.deviceId9, null)
                         } else {
-                            Toast.makeText(
-                                ctx,
-                                if (isEn) "Device ID not found on LAN yet." else "ID belum ditemukan di LAN. Pastikan perangkat aktif di Wi-Fi sama.",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            // Otomatis lewat Cloudflare Internet Relay jika tidak di Wi-Fi yang sama!
+                            onConnect("relay", 443, "relay", digits, null)
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(46.dp),

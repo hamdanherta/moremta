@@ -940,12 +940,23 @@ export default function App() {
     const live = devices.find((d) => d.id === dev.deviceId9);
     setTab('remote');
     setTargetIdInput(formatId9(dev.deviceId9));
-    api?.connect({
-      ip: live ? live.ip : dev.lastIp,
-      port: live ? live.port : dev.port,
-      connectMethod: 'id',
-      targetId: dev.deviceId9,
-    });
+    if (live) {
+      api?.connect({
+        ip: live.ip,
+        port: live.port,
+        connectMethod: 'id',
+        targetId: dev.deviceId9,
+      });
+    } else if (dev.lastIp && dev.lastIp.startsWith('100.')) {
+      api?.connect({
+        ip: dev.lastIp,
+        port: dev.port,
+        connectMethod: 'ip',
+        targetId: dev.deviceId9,
+      });
+    } else {
+      api?.connectById(dev.deviceId9);
+    }
   };
   // Mode layar penuh dihapus; hanya Mode Ringkas (default) dan Mode Jendela HP (pop-out)
   const isCompactPhonePopup = tab === 'remote' && session.status === 'connected' && isPhoneWindowMode;

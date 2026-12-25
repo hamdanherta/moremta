@@ -27,9 +27,10 @@ import {
 export interface ConnectRequest {
   ip: string;
   port: number;
-  connectMethod: 'id' | 'ip' | 'qr';
+  connectMethod: 'id' | 'ip' | 'qr' | 'relay';
   targetId?: string | null;
   expectedQrFp?: string | null;
+  relayUrl?: string | null;
 }
 
 export interface TransferUiRecord {
@@ -174,10 +175,11 @@ export class MoremtaWssClient {
       transfers: this.snapshot.transfers,
     });
 
-    const url = `wss://${req.ip}:${req.port}${WS_CONTROL_PATH}`;
+    const isRelay = req.connectMethod === 'relay' && Boolean(req.relayUrl);
+    const url = isRelay ? req.relayUrl! : `wss://${req.ip}:${req.port}${WS_CONTROL_PATH}`;
     const ws = new WebSocket(url, {
-      rejectUnauthorized: false,
-      handshakeTimeout: 8000,
+      rejectUnauthorized: isRelay,
+      handshakeTimeout: 10000,
     });
     this.controlWs = ws;
 
@@ -520,7 +522,7 @@ export class MoremtaWssClient {
         const fp = (this.observedCertFp || String(p.certFingerprint || '')).toLowerCase();
         const hostUuid = String(p.hostUuid || '');
         const hostName = String(p.hostName || 'Android Host');
-        const tofu = this.store.verifyHostTofu(hostUuid, fp);
+        const tofu = req.connectMethod === 'relay' ? 'trusted' : this.store.verifyHostTofu(hostUuid, fp);
 
         if (tofu === 'mismatch') {
           this.updateSnapshot({
@@ -632,7 +634,9 @@ export class MoremtaWssClient {
         });
 
         this.startPing();
-        this.openFileConnection(req);
+        if (req.connectMethod !== 'relay') {
+          this.openFileConnection(req);
+        }
         break;
       }
 

@@ -61,9 +61,15 @@ interface PendingDecision {
  * - Streaming layar desktop via Electron desktopCapturer (JPEG frame 0x01 + FLAG_EMERGENCY_JPEG)
  * - Injeksi mouse/keyboard via WindowsInputInjector
  */
+export const DEFAULT_RELAY_URL = 'wss://moremta-relay.hamdanerbic.workers.dev';
+
 export class WindowsWssHost {
   private httpsServer: https.Server | null = null;
   private wss: WebSocketServer | null = null;
+  private relayWs: WebSocket | null = null;
+  private relayReconnectTimer: NodeJS.Timeout | null = null;
+  private relayPingTimer: NodeJS.Timeout | null = null;
+  private relayStopped = false;
   private activeClient: WebSocket | null = null;
   private captureTimer: NodeJS.Timeout | null = null;
   private isCapturingFrame = false;
@@ -152,6 +158,82 @@ export class WindowsWssHost {
 
     this.httpsServer = httpsSrv;
     this.wss = wss;
+    this.relayStopped = false;
+    this.connectRelay();
+  }
+
+  reconnectRelay() {
+    if (this.relayReconnectTimer) {
+      clearTimeout(this.relayReconnectTimer);
+      this.relayReconnectTimer = null;
+    }
+    if (this.relayPingTimer) {
+      clearInterval(this.relayPingTimer);
+      this.relayPingTimer = null;
+    }
+    if (this.relayWs) {
+      try {
+        this.relayWs.removeAllListeners();
+        this.relayWs.close();
+      } catch {
+        // ignore
+      }
+      this.relayWs = null;
+    }
+    if (!this.relayStopped && this.store.getState().settings.hostEnabled) {
+      this.connectRelay();
+    }
+  }
+
+  private connectRelay() {
+    if (this.relayStopped || !this.store.getState().settings.hostEnabled) return;
+    const myId = this.store.getState().deviceId9.replace(/\D/g, '');
+    if (myId.length !== 9) return;
+    const url = `${DEFAULT_RELAY_URL}/ws/host?id=${myId}`;
+    try {
+      const rws = new WebSocket(url, { handshakeTimeout: 10000 });
+      this.relayWs = rws;
+      rws.on('open', () => {
+        this.store.appendLog(`Windows Host terhubung ke Cloudflare Relay (ID ${myId})`);
+        if (this.relayPingTimer) clearInterval(this.relayPingTimer);
+        this.relayPingTimer = setInterval(() => {
+          if (rws.readyState === WebSocket.OPEN) {
+            this.sendJson(rws, 'relay_ping', {});
+          }
+        }, 30_000);
+      });
+      this.handleControlConnection(rws, 'Cloudflare Relay', true);
+      const scheduleReconnect = () => {
+        if (this.relayPingTimer) {
+          clearInterval(this.relayPingTimer);
+          this.relayPingTimer = null;
+        }
+        if (this.relayWs === rws) this.relayWs = null;
+        if (this.activeClient === rws) {
+          this.activeClient = null;
+          this.stopCaptureLoop();
+          this.cleanupRemoteOverrides();
+          this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
+        }
+        if (!this.relayStopped && !this.relayReconnectTimer) {
+          this.relayReconnectTimer = setTimeout(() => {
+            this.relayReconnectTimer = null;
+            this.connectRelay();
+          }, 4000);
+        }
+      };
+      rws.on('close', scheduleReconnect);
+      rws.on('error', () => {
+        // close event will trigger reconnect
+      });
+    } catch {
+      if (!this.relayStopped && !this.relayReconnectTimer) {
+        this.relayReconnectTimer = setTimeout(() => {
+          this.relayReconnectTimer = null;
+          this.connectRelay();
+        }, 4000);
+      }
+    }
   }
 
   respondPendingAuth(accept: boolean, allowInput = true, allowClipboard = true) {
@@ -204,6 +286,24 @@ export class WindowsWssHost {
   }
 
   stop() {
+    this.relayStopped = true;
+    if (this.relayReconnectTimer) {
+      clearTimeout(this.relayReconnectTimer);
+      this.relayReconnectTimer = null;
+    }
+    if (this.relayPingTimer) {
+      clearInterval(this.relayPingTimer);
+      this.relayPingTimer = null;
+    }
+    if (this.relayWs) {
+      try {
+        this.relayWs.removeAllListeners();
+        this.relayWs.terminate();
+      } catch {
+        // ignore
+      }
+      this.relayWs = null;
+    }
     this.disconnectActiveClient();
     this.inputInjector.destroy();
     try {
@@ -217,9 +317,9 @@ export class WindowsWssHost {
     this.updateStatus({ ...this.status, running: false, connectedClientName: null, connectedClientIp: null, pendingAuth: null });
   }
 
-  private handleControlConnection(ws: WebSocket, remoteIp: string) {
+  private handleControlConnection(ws: WebSocket, remoteIp: string, isRelay = false) {
     const cleanIp = remoteIp.replace(/^::ffff:/, '');
-    if (this.activeClient && this.activeClient.readyState === WebSocket.OPEN) {
+    if (!isRelay && this.activeClient && this.activeClient.readyState === WebSocket.OPEN) {
       this.sendJson(ws, 'error', { code: 'ERR_HOST_BUSY', message: 'PC sedang dikontrol perangkat lain.', recoverable: false });
       ws.close(1013, 'Host busy');
       return;
@@ -245,6 +345,23 @@ export class WindowsWssHost {
 
       const p = env.payload || {};
       switch (env.type) {
+        case 'relay_registered':
+        case 'relay_pong':
+        case 'relay_peer_connected': {
+          break;
+        }
+
+        case 'relay_peer_disconnected': {
+          authenticated = false;
+          if (this.activeClient === ws) {
+            this.activeClient = null;
+            this.stopCaptureLoop();
+            this.cleanupRemoteOverrides();
+            this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
+          }
+          break;
+        }
+
         case 'hello': {
           clientName = String(p.clientName || 'Remote Controller');
           serverNonce = generateRandomHex(32);
@@ -488,7 +605,17 @@ export class WindowsWssHost {
         }
 
         case 'disconnect': {
-          ws.terminate();
+          if (isRelay) {
+            authenticated = false;
+            if (this.activeClient === ws) {
+              this.activeClient = null;
+              this.stopCaptureLoop();
+              this.cleanupRemoteOverrides();
+              this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
+            }
+          } else {
+            ws.terminate();
+          }
           break;
         }
       }

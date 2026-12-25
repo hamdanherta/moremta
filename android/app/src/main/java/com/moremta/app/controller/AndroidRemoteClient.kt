@@ -142,12 +142,104 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     private var fpsWindowStartMs: Long = 0L
     private val isDecodingFrame = AtomicBoolean(false)
     @Volatile private var isManualDisconnect = false
+    @Volatile private var currentConnectMethod = "ip"
 
     fun attachSurface(surface: Surface?) {
         renderSurface = surface
         if (surface != null && _state.value.videoWidth > 0 && _state.value.videoHeight > 0) {
             configureDecoder(_state.value.videoWidth, _state.value.videoHeight)
         }
+    }
+
+    fun connectViaRelay(targetId9: String) {
+        val cleanId = targetId9.filter { it.isDigit() }
+        disconnect("RECONNECTING")
+        isManualDisconnect = false
+        currentConnectMethod = "relay"
+        clientNonce = CryptoUtils.generateRandomHex(32)
+        serverNonce = ""
+        observedCertFp = ""
+
+        _state.update {
+            ControllerSessionState(
+                status = ControllerConnStatus.CONNECTING,
+                targetIp = "Cloudflare Relay",
+                targetPort = 443,
+                hostId = cleanId,
+                statusMessage = "Menghubungkan via Internet Relay ke ID $cleanId...",
+            )
+        }
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
+            .build()
+
+        val url = "${com.moremta.app.server.RelayHostClient.DEFAULT_RELAY_URL}/ws/control?target=$cleanId"
+        val request = Request.Builder().url(url).build()
+
+        webSocket = client.newWebSocket(
+            request,
+            object : WebSocketListener() {
+                override fun onOpen(ws: WebSocket, response: Response) {
+                    val persisted = store.state.value
+                    sendJson(
+                        "hello",
+                        ProtocolJson.encodeToJsonElement(
+                            HelloPayload(
+                                clientId = persisted.hostUuid,
+                                clientName = persisted.settings.deviceName,
+                                platform = "android",
+                                appVersion = BuildConfig.VERSION_NAME,
+                                connectMethod = "relay",
+                                targetId = cleanId,
+                                clientNonce = clientNonce,
+                                purpose = "control",
+                            ),
+                        ),
+                    )
+                }
+
+                override fun onMessage(ws: WebSocket, text: String) {
+                    handleTextMessage(text, "relay", 443, null)
+                }
+
+                override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                    handleBinaryFrame(bytes.toByteArray())
+                }
+
+                override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                    ws.close(code, reason)
+                }
+
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    if (!isManualDisconnect && _state.value.status != ControllerConnStatus.ERROR) {
+                        _state.update {
+                            it.copy(
+                                status = ControllerConnStatus.IDLE,
+                                statusMessage = "Koneksi relay ditutup ($reason).",
+                            )
+                        }
+                    }
+                    stopDecoder()
+                    stopAudioTrack()
+                }
+
+                override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    if (isManualDisconnect) return
+                    _state.update {
+                        it.copy(
+                            status = ControllerConnStatus.ERROR,
+                            errorMessage = "Gagal terhubung via Internet Relay: ${t.message}",
+                            statusMessage = "Koneksi relay gagal.",
+                        )
+                    }
+                    stopDecoder()
+                    stopAudioTrack()
+                }
+            },
+        )
     }
 
     fun connect(
@@ -159,6 +251,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     ) {
         disconnect("RECONNECTING")
         isManualDisconnect = false
+        currentConnectMethod = connectMethod
         clientNonce = CryptoUtils.generateRandomHex(32)
         serverNonce = ""
         observedCertFp = ""
@@ -396,7 +489,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                 val ack = runCatching { ProtocolJson.decodeFromJsonElement<HelloAckPayload>(env.payload) }.getOrNull() ?: return
                 serverNonce = ack.serverNonce
                 val fp = observedCertFp.ifBlank { ack.certFingerprint }
-                val tofu = store.verifyHostTofu(ack.hostUuid, fp)
+                val tofu = if (currentConnectMethod == "relay") true else store.verifyHostTofu(ack.hostUuid, fp)
                 if (tofu == false) {
                     _state.update {
                         it.copy(

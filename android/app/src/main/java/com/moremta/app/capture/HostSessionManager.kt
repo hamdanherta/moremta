@@ -37,6 +37,7 @@ import com.moremta.app.server.HostServerCallbacks
 import com.moremta.app.server.HostWebSocketServer
 import com.moremta.app.server.PendingAuthPrompt
 import com.moremta.app.server.PendingFileOfferPrompt
+import com.moremta.app.server.RelayHostClient
 import com.moremta.app.transfer.FileTransferManager
 import com.moremta.app.util.NetworkUtils
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +66,7 @@ object HostSessionManager {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var wsServer: HostWebSocketServer? = null
+    @Volatile private var relayHostClient: RelayHostClient? = null
     @Volatile private var discoveryManager: LanDiscoveryManager? = null
     @Volatile private var fileTransferManager: FileTransferManager? = null
     @Volatile private var mediaProjection: MediaProjection? = null
@@ -146,13 +148,7 @@ object HostSessionManager {
                     }
                 }
 
-                val server = HostWebSocketServer(
-                    port = port,
-                    tlsIdentity = tlsIdentity,
-                    store = store,
-                    passwordStore = passwordStore,
-                    fileTransferManager = transferMgr,
-                    callbacks = object : HostServerCallbacks {
+                val hostCallbacks = object : HostServerCallbacks {
                         override fun getVideoConfig(): EncodedVideoConfig? = encoder?.videoConfig
                         override fun getCachedConfigPacket(): ByteArray? = encoder?.getCachedConfigPacket()
                         override fun isAccessibilityActive(): Boolean = false
@@ -206,24 +202,26 @@ object HostSessionManager {
                                 onVideoPacket = { pkt ->
                                     val count = frameCounter.incrementAndGet()
                                     wsServer?.enqueueVideoPacket(pkt)
+                                    relayHostClient?.sendVideoPacket(pkt)
                                     if (count == 1L || count % 30L == 0L) {
                                         HostRuntimeState.update { it.copy(framesSent = count) }
                                     }
                                 },
                                 onAudioPacket = { pkt ->
                                     wsServer?.enqueueAudioPacket(pkt)
+                                    relayHostClient?.sendAudioPacket(pkt)
                                 },
                                 onVideoDimensions = { w, h, fps ->
-                                    wsServer?.notifyVideoConfig(
-                                        EncodedVideoConfig(
-                                            width = w,
-                                            height = h,
-                                            rotation = 0,
-                                            fps = fps,
-                                            bitrateBps = 1_500_000,
-                                            preset = currentPreset,
-                                        ),
+                                    val cfg = EncodedVideoConfig(
+                                        width = w,
+                                        height = h,
+                                        rotation = 0,
+                                        fps = fps,
+                                        bitrateBps = 1_500_000,
+                                        preset = currentPreset,
                                     )
+                                    wsServer?.notifyVideoConfig(cfg)
+                                    relayHostClient?.notifyVideoConfig(cfg)
                                     HostRuntimeState.update { it.copy(videoResolution = "${w}x${h}") }
                                 },
                                 onError = { msg ->
@@ -243,20 +241,20 @@ object HostSessionManager {
                                     errorMessage = null,
                                 )
                             }
-                            wsServer?.notifyHostState(
-                                HostStatePayload(
-                                    screenLocked = false,
-                                    captureActive = true,
-                                    captureMode = "camera_mic",
-                                    accessibilityActive = false,
-                                    viewOnly = true,
-                                    privacyScreen = false,
-                                    cameraFacing = streamer.currentFacing,
-                                    torchEnabled = streamer.torchEnabled,
-                                    micEnabled = streamer.micEnabled,
-                                    mediaSource = "camera",
-                                ),
+                            val stPayload = HostStatePayload(
+                                screenLocked = false,
+                                captureActive = true,
+                                captureMode = "camera_mic",
+                                accessibilityActive = false,
+                                viewOnly = true,
+                                privacyScreen = false,
+                                cameraFacing = streamer.currentFacing,
+                                torchEnabled = streamer.torchEnabled,
+                                micEnabled = streamer.micEnabled,
+                                mediaSource = "camera",
                             )
+                            wsServer?.notifyHostState(stPayload)
+                            relayHostClient?.notifyHostState(stPayload)
                         }
 
                         override fun onClientDisconnected(reason: String) {
@@ -347,11 +345,28 @@ object HostSessionManager {
                                 }
                             }
                         }
-                    },
+                    }
+
+                val server = HostWebSocketServer(
+                    port = port,
+                    tlsIdentity = tlsIdentity,
+                    store = store,
+                    passwordStore = passwordStore,
+                    fileTransferManager = transferMgr,
+                    callbacks = hostCallbacks,
                 )
 
                 server.start()
                 wsServer = server
+
+                // Mulai juga koneksi outbound ke Cloudflare Relay agar bisa diakses dari internet (4G/5G/Wi-Fi beda)!
+                relayHostClient?.stop()
+                relayHostClient = RelayHostClient(
+                    relayBaseUrl = RelayHostClient.DEFAULT_RELAY_URL,
+                    store = store,
+                    certFingerprint = certFingerprint,
+                    callbacks = hostCallbacks,
+                ).also { it.start() }
 
                 val discovery = LanDiscoveryManager(ctx, settings.udpDiscoveryPort)
                 discovery.startAdvertising(
