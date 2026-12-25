@@ -181,7 +181,9 @@ object HostSessionManager {
                                 )
                             }
                             sessionConnectedAtMs = 0L
-                            encoder?.setPaused(true)
+                            // Langsung hentikan berbagi layar saat Desktop/Controller memutus koneksi
+                            detachMediaProjectionOnly()
+                            runCatching { ctx.startService(HostForegroundService.createStopIntent(ctx)) }
                             discoveryManager?.updateAdvertisement(
                                 HostAdvertisementInfo(
                                     id = store.state.value.deviceId9,
@@ -194,9 +196,10 @@ object HostSessionManager {
                             )
                             HostRuntimeState.update {
                                 it.copy(
+                                    isRunning = false,
                                     connectedClientName = null,
                                     connectedClientIp = null,
-                                    statusMessage = "Siap menerima koneksi via ID",
+                                    statusMessage = "Terputus. Siap menerima koneksi baru via ID.",
                                 )
                             }
                         }

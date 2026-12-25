@@ -62,6 +62,7 @@ data class AppSettings(
     val networkProfile: String = "lan_smooth", // "lan_smooth" | "balanced" | "cross_network"
     val adaptiveBitrate: Boolean = true,
     val enableEmergencyScreenshot: Boolean = true,
+    val showPerformanceMetrics: Boolean = true,
     // 4. Kontrol & Input
     val showTouchFeedback: Boolean = true,
     val allowKeyboardInput: Boolean = true,

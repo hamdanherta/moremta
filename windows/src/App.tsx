@@ -10,15 +10,11 @@ import {
   Lock,
   Maximize2,
   MessageSquare,
-  Minimize2,
   Monitor,
   MonitorSmartphone,
   Moon,
-  PanelLeft,
   PictureInPicture2,
   Pin,
-  Radio,
-  RefreshCw,
   Search,
   Send,
   Settings,
@@ -295,7 +291,6 @@ export default function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
-  const [localIp, setLocalIp] = useState('127.0.0.1');
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
   const [session, setSession] = useState<SessionSnapshot>({
     status: 'idle',
@@ -342,12 +337,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [isFullStage, setIsFullStage] = useState(true);
   const [isPhoneWindowMode, setIsPhoneWindowMode] = useState(false);
   const [phoneWindowPinned, setPhoneWindowPinned] = useState(true);
   const [dismissedErrorText, setDismissedErrorText] = useState<string | null>(null);
-  const [showSidebarInRemote, setShowSidebarInRemote] = useState(false);
-  const [showStatsOverlay, setShowStatsOverlay] = useState(true);
   const [showShortcutsBar, setShowShortcutsBar] = useState(false);
   const [showChatPanel, setShowChatPanel] = useState(false);
   const [chatDraft, setChatDraft] = useState('');
@@ -412,13 +404,20 @@ export default function App() {
     }
   }, [session.status, isPhoneWindowMode, api]);
 
+  // Pastikan H264WebCodecsPlayer selalu menempel ke <canvas> yang sedang tampil (anti layar hitam!)
+  useEffect(() => {
+    if (canvasRef.current && playerRef.current && playerRef.current.getCanvas() !== canvasRef.current) {
+      playerRef.current.setCanvas(canvasRef.current);
+      api?.sendVideoControl({ action: 'request_keyframe' });
+    }
+  }, [session.status, isPhoneWindowMode, tab, api]);
+
   useEffect(() => {
     if (!api) return;
     api.getState().then((res) => {
       setPersisted(res.persisted);
       setSession(res.session);
       if (res.hostStatus) setHostStatus(res.hostStatus);
-      setLocalIp(res.localIp);
       setManualPort(String(res.persisted.settings.defaultPort));
     });
 
@@ -438,13 +437,17 @@ export default function App() {
       } catch {
         return;
       }
-      if (!playerRef.current && canvasRef.current) {
-        playerRef.current = new H264WebCodecsPlayer(
-          canvasRef.current,
-          (s) => setStats(s),
-          (err) => showToast(err),
-          () => api.sendVideoControl({ action: 'request_keyframe' }),
-        );
+      if (canvasRef.current) {
+        if (!playerRef.current) {
+          playerRef.current = new H264WebCodecsPlayer(
+            canvasRef.current,
+            (s) => setStats(s),
+            (err) => showToast(err),
+            () => api.sendVideoControl({ action: 'request_keyframe' }),
+          );
+        } else if (playerRef.current.getCanvas() !== canvasRef.current) {
+          playerRef.current.setCanvas(canvasRef.current);
+        }
       }
       playerRef.current?.feedPacket(decoded);
     });
@@ -674,24 +677,19 @@ export default function App() {
     [isEn],
   );
 
-  // Real progress ratio for right-rail radial ring (FPS vs target FPS when connected, or 100% standby ready)
-  const targetFps = session.videoFps || 30;
-  const ringPercent =
-    session.status === 'connected'
-      ? Math.min(100, Math.round(((stats.fps || 0) / Math.max(1, targetFps)) * 100))
-      : devices.length > 0
-        ? 100
-        : 25;
-  const ringCircumference = 2 * Math.PI * 34;
-  const ringOffset = ringCircumference * (1 - ringPercent / 100);
-
   const isBusyConnecting =
     session.status === 'connected' || session.status === 'connecting' || session.status === 'reconnecting';
   const isDarkTheme =
     persisted?.settings.theme === 'dark' ||
     (persisted?.settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   const toggleDayNight = () => updateSetting({ theme: isDarkTheme ? 'light' : 'dark' });
-  const isLandscapeFullRemote = tab === 'remote' && session.status === 'connected' && isFullStage;
+  const showMetrics = persisted?.settings.showPerformanceMetrics ?? true;
+  const otherDevices = useMemo(
+    () => devices.filter((d) => !persisted?.deviceId9 || d.id !== persisted.deviceId9),
+    [devices, persisted?.deviceId9],
+  );
+  // Mode layar penuh dihapus; hanya Mode Ringkas (default) dan Mode Jendela HP (pop-out)
+  const isCompactPhonePopup = tab === 'remote' && session.status === 'connected' && isPhoneWindowMode;
 
   return (
     <div
@@ -703,8 +701,8 @@ export default function App() {
       onDragLeave={() => setIsDraggingFile(false)}
       onDrop={handleDropFiles}
     >
-      {/* PANE 1: Left Navigation Rail (auto-hidden during Full-Screen Remote unless toggled) */}
-      {(!isLandscapeFullRemote || showSidebarInRemote) && (
+      {/* PANE 1: Left Navigation Rail (tersembunyi hanya saat Mode Jendela HP) */}
+      {!isCompactPhonePopup && (
       <aside className="flex w-[224px] shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--surface-sidebar)] px-5 py-6">
         {/* Brand Header */}
         <div className="mb-8 flex items-center gap-2.5 px-1">
@@ -743,29 +741,21 @@ export default function App() {
           })}
         </nav>
 
-        {/* Secondary Group: Perangkat di LAN */}
+        {/* Secondary Group: Perangkat Terdeteksi Otomatis */}
         <div className="mt-8 flex-1 overflow-y-auto airy-scroll">
           <div className="mb-3 flex items-center justify-between px-2.5">
             <span className="text-[12px] font-medium text-[var(--ink-muted)]">
-              {isEn ? 'LAN Devices' : 'Perangkat di LAN'}
+              {isEn ? 'Nearby Devices' : 'Perangkat Terdeteksi'}
             </span>
-            <button
-              type="button"
-              onClick={() => api?.scanLan()}
-              aria-label="Pindai LAN"
-              className="text-[var(--ink-muted)] transition-colors hover:text-[var(--accent)]"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
           </div>
 
-          {devices.length === 0 ? (
+          {otherDevices.length === 0 ? (
             <p className="px-2.5 text-[12px] text-[var(--ink-muted)]">
-              {isEn ? 'Waiting for Android Host...' : 'Mencari HP di Wi-Fi sama...'}
+              {isEn ? 'Auto-detecting devices...' : 'Mendeteksi perangkat otomatis...'}
             </p>
           ) : (
             <div className="flex flex-col gap-1">
-              {devices.map((dev) => (
+              {otherDevices.map((dev) => (
                 <button
                   key={`${dev.id}-${dev.ip}`}
                   type="button"
@@ -793,9 +783,9 @@ export default function App() {
           )}
         </div>
 
-        {/* Bottom Utility Anchor (Outlined Capsule Button) */}
-        <div className="pt-4">
-          {isBusyConnecting ? (
+        {/* Bottom Utility Anchor (hanya muncul saat terhubung untuk Putuskan Sesi) */}
+        {isBusyConnecting && (
+          <div className="pt-4">
             <button
               type="button"
               onClick={() => api?.disconnect()}
@@ -803,30 +793,18 @@ export default function App() {
             >
               <span>{isEn ? 'Disconnect' : 'Putuskan Sesi'}</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                api?.scanLan();
-                showToast(isEn ? 'Scanning local Wi-Fi...' : 'Memindai perangkat di LAN...');
-              }}
-              className="btn-capsule-outline flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-semibold"
-            >
-              <Radio className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-              <span>{isEn ? 'Scan LAN' : 'Pindai LAN'}</span>
-            </button>
-          )}
-        </div>
+          </div>
+        )}
       </aside>
       )}
 
       {/* PANE 2: Center Main Workspace */}
       <main
         className={`airy-scroll relative flex flex-1 flex-col ${
-          isLandscapeFullRemote
-            ? 'overflow-hidden p-3'
+          isCompactPhonePopup
+            ? 'overflow-hidden p-1.5'
             : tab === 'remote' && session.status === 'connected'
-              ? 'overflow-hidden px-7 py-6'
+              ? 'overflow-hidden px-6 py-4'
               : 'overflow-y-auto px-7 py-6'
         }`}
       >
@@ -849,8 +827,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Top Header Row: Title + Quick Day/Night Toggle + Pill 9-Digit ID Connect Bar (hidden in Full-Screen Remote) */}
-        {!isLandscapeFullRemote && (
+        {/* Top Header Row: Title + Quick Day/Night Toggle + Pill 9-Digit ID Connect Bar (hidden in Phone Window) */}
+        {!isCompactPhonePopup && (
         <header className="mb-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-[24px] font-bold text-[var(--ink-primary)]">
@@ -950,14 +928,6 @@ export default function App() {
                   <h2 className="text-[16px] font-semibold text-[var(--accent)]">
                     {isEn ? 'Quick Overview' : 'Ringkasan Koneksi'}
                   </h2>
-                  <button
-                    type="button"
-                    onClick={() => api?.scanLan()}
-                    className="btn-capsule-outline flex items-center gap-2 px-4 py-1.5 text-[12.5px] font-medium"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{isEn ? 'Refresh LAN' : 'Segarkan LAN'}</span>
-                  </button>
                 </div>
 
                 {/* Panel 1: 4-Column Category Summary Tiles (ONLY 1 active tile in --accent) */}
@@ -1063,26 +1033,19 @@ export default function App() {
                     <span className="text-[12px] text-[var(--ink-muted)]">mDNS & UDP 47801</span>
                   </div>
 
-                  {devices.length === 0 ? (
+                  {otherDevices.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                       <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
                         <Wifi className="h-6 w-6" aria-hidden="true" />
                       </div>
                       <p className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                        {isEn ? 'No Android devices detected yet' : 'Belum ada HP Android terdeteksi'}
+                        {isEn ? 'No other devices detected yet' : 'Belum ada perangkat lain terdeteksi'}
                       </p>
                       <p className="mt-1 max-w-sm text-[13px] text-[var(--ink-muted)]">
                         {isEn
-                          ? 'Open Moremta on your Android phone on the same Wi-Fi, then click Scan or enter its 9-digit ID above.'
-                          : 'Buka aplikasi Moremta di HP Android pada Wi-Fi yang sama, lalu klik Pindai atau ketik ID 9 digit di atas.'}
+                          ? 'Devices on the same network are detected automatically, or enter their 9-digit ID above.'
+                          : 'Perangkat di jaringan yang sama terdeteksi otomatis, atau ketik ID 9 digit di atas.'}
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => api?.scanLan()}
-                        className="btn-capsule-primary mt-4 px-5 py-2 text-[13px] font-semibold"
-                      >
-                        {isEn ? 'Scan Network Now' : 'Pindai Jaringan Sekarang'}
-                      </button>
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1097,7 +1060,7 @@ export default function App() {
                           </tr>
                         </thead>
                         <tbody>
-                          {devices.map((dev) => (
+                          {otherDevices.map((dev) => (
                             <tr
                               key={`${dev.id}-${dev.ip}`}
                               className="border-b border-[var(--border-row)] text-[13px] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]"
@@ -1251,21 +1214,11 @@ export default function App() {
                 </div>
               </section>
             ) : (
-              /* LIVE CONNECTED STAGE (Full-Screen Landscape Mode with Accessible Navigation) */
+              /* LIVE CONNECTED STAGE (Mode Ringkas — tanpa mode layar penuh, cukup Ringkas & Jendela HP) */
               <section className="workspace-panel flex min-h-0 flex-1 flex-col overflow-hidden p-3">
                 {/* Stage Action Toolbar */}
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-row)] pb-2.5">
                   <div className="flex items-center gap-2 text-[12.5px]">
-                    {isLandscapeFullRemote && (
-                      <button
-                        type="button"
-                        onClick={() => setShowSidebarInRemote((v) => !v)}
-                        title={isEn ? 'Toggle Sidebar' : 'Tampilkan/Sembunyikan Menu'}
-                        className="btn-capsule-outline flex items-center justify-center p-1.5"
-                      >
-                        <PanelLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
                     <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
                       <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
                       {session.hostName}
@@ -1275,9 +1228,11 @@ export default function App() {
                         {isEn ? 'View Only' : 'Lihat Saja'}
                       </span>
                     )}
-                    <span className="tabular-nums text-[var(--ink-muted)]">
-                      {stats.width > 0 ? `${stats.width}x${stats.height}` : `${session.videoWidth}x${session.videoHeight}`} • {stats.fps} FPS • {session.pingMs ?? '-'} ms
-                    </span>
+                    {showMetrics && (
+                      <span className="tabular-nums text-[var(--ink-muted)]">
+                        {stats.width > 0 ? `${stats.width}x${stats.height}` : `${session.videoWidth}x${session.videoHeight}`} • {stats.fps} FPS • {session.pingMs ?? '-'} ms
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1303,9 +1258,9 @@ export default function App() {
                       onChange={(e) => api?.sendVideoControl({ action: 'set_preset', preset: e.target.value })}
                       className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
                     >
-                      <option value="default">1080p</option>
-                      <option value="balanced">720p</option>
-                      <option value="data_saver">540p</option>
+                      <option value="default">Lancar (60 FPS)</option>
+                      <option value="balanced">Seimbang (30 FPS)</option>
+                      <option value="data_saver">Hemat (15 FPS)</option>
                     </select>
                     <button
                       type="button"
@@ -1357,17 +1312,6 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowStatsOverlay((v) => !v)}
-                      title="Stats Overlay"
-                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                        showStatsOverlay ? 'btn-capsule-primary' : 'btn-capsule-outline'
-                      }`}
-                    >
-                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Stats</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={async () => {
                         const r = await api?.sendClipboard();
                         showToast(r?.ok ? `Clipboard dikirim (${r.length} karakter)` : r?.error || 'Gagal');
@@ -1405,18 +1349,6 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={toggleDayNight}
-                      title={isDarkTheme ? (isEn ? 'Day Mode' : 'Mode Siang') : (isEn ? 'Night Mode' : 'Mode Malam')}
-                      className="btn-capsule-outline flex items-center justify-center p-1.5"
-                    >
-                      {isDarkTheme ? (
-                        <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                      ) : (
-                        <Moon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => {
                         setIsPhoneWindowMode(true);
                         api?.setPhoneWindowMode(true, phoneWindowPinned);
@@ -1426,18 +1358,6 @@ export default function App() {
                     >
                       <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{isEn ? 'Phone Window' : 'Jendela HP'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsFullStage((v) => !v)}
-                      title={isFullStage ? (isEn ? 'Compact Layout' : 'Mode Ringkas') : (isEn ? 'Full Landscape' : 'Layar Penuh')}
-                      className="btn-capsule-outline flex items-center justify-center p-1.5"
-                    >
-                      {isFullStage ? (
-                        <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
                     </button>
                     <button
                       type="button"
@@ -1483,7 +1403,7 @@ export default function App() {
 
                 {/* Exact Aspect-Ratio Full-Screen Landscape Viewport */}
                 <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[var(--bg-canvas)] p-2">
-                  {showStatsOverlay && (
+                  {showMetrics && (
                     <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-2.5 rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[11px] font-medium text-slate-100 backdrop-blur-xs">
                       <span className="inline-flex items-center gap-1">
                         <Monitor className="h-3 w-3 text-sky-400" aria-hidden="true" />
@@ -1570,15 +1490,13 @@ export default function App() {
                             : '16 / 9',
                       height:
                         (stats.height || session.videoHeight || 9) >= (stats.width || session.videoWidth || 16)
-                          ? isLandscapeFullRemote
-                            ? 'min(100%, calc(100vh - 148px))'
-                            : 'min(100%, calc(100vh - 255px))'
+                          ? 'min(100%, calc(100vh - 250px))'
                           : 'auto',
                       width:
                         (stats.width || session.videoWidth || 16) > (stats.height || session.videoHeight || 9)
                           ? '100%'
                           : 'auto',
-                      maxHeight: isLandscapeFullRemote ? 'calc(100vh - 148px)' : 'calc(100vh - 255px)',
+                      maxHeight: 'calc(100vh - 250px)',
                       maxWidth: '100%',
                     }}
                   >
@@ -1854,35 +1772,6 @@ export default function App() {
                     className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
                   />
                 </div>
-                <div>
-                  <label htmlFor="lang-select" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
-                    {isEn ? 'Language' : 'Bahasa'}
-                  </label>
-                  <select
-                    id="lang-select"
-                    value={persisted.settings.language}
-                    onChange={(e) => updateSetting({ language: e.target.value as 'id' | 'en' })}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
-                  >
-                    <option value="id">Bahasa Indonesia</option>
-                    <option value="en">English</option>
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="theme-select" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
-                    {isEn ? 'Theme' : 'Tema'}
-                  </label>
-                  <select
-                    id="theme-select"
-                    value={persisted.settings.theme}
-                    onChange={(e) => updateSetting({ theme: e.target.value as 'light' | 'dark' | 'system' })}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
-                  >
-                    <option value="light">{isEn ? 'Light (Default)' : 'Terang (Bawaan)'}</option>
-                    <option value="dark">{isEn ? 'Dark' : 'Gelap'}</option>
-                    <option value="system">{isEn ? 'System' : 'Ikuti Sistem'}</option>
-                  </select>
-                </div>
                 <label className="flex items-center gap-2.5 self-end pb-2 text-[13.5px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
@@ -1914,6 +1803,43 @@ export default function App() {
                 >
                   {isEn ? 'Change ID' : 'Ganti ID'}
                 </button>
+              </div>
+            </section>
+
+            <section className="workspace-panel space-y-4 p-5">
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">
+                2. {isEn ? 'Language & Day/Night Mode' : 'Bahasa & Mode Siang / Malam'}
+              </h3>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label htmlFor="lang-select" className="mb-1 block text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'App Language' : 'Bahasa Aplikasi'}
+                  </label>
+                  <select
+                    id="lang-select"
+                    value={persisted.settings.language}
+                    onChange={(e) => updateSetting({ language: e.target.value as 'id' | 'en' })}
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                  >
+                    <option value="id">Bahasa Indonesia</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="theme-select" className="mb-1 block text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'Day / Night Mode' : 'Mode Siang & Malam'}
+                  </label>
+                  <select
+                    id="theme-select"
+                    value={persisted.settings.theme}
+                    onChange={(e) => updateSetting({ theme: e.target.value as 'light' | 'dark' | 'system' })}
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                  >
+                    <option value="light">{isEn ? 'Day (Light)' : 'Mode Siang (Terang)'}</option>
+                    <option value="dark">{isEn ? 'Night (Dark)' : 'Mode Malam (Gelap)'}</option>
+                    <option value="system">{isEn ? 'Follow System' : 'Ikuti Sistem'}</option>
+                  </select>
+                </div>
               </div>
             </section>
 
@@ -2014,6 +1940,14 @@ export default function App() {
                     <option value="cross_network">Hemat Data — 15 FPS, Ringan (540p)</option>
                   </select>
                 </div>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={persisted.settings.showPerformanceMetrics}
+                    onChange={(e) => updateSetting({ showPerformanceMetrics: e.target.checked })}
+                  />
+                  <span>{isEn ? 'Show WSS / FPS / Ping statistics overlay' : 'Tampilkan statistik WSS / FPS / Ping'}</span>
+                </label>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
@@ -2163,12 +2097,12 @@ export default function App() {
         )}
       </main>
 
-      {/* PANE 3: Right Inspector / Summary Rail (hidden during Full-Screen Remote) */}
-      {!isLandscapeFullRemote && (
+      {/* PANE 3: Right Inspector / Summary Rail (hidden during Phone Window) */}
+      {!isCompactPhonePopup && (
       <aside className="airy-scroll hidden w-[296px] shrink-0 flex-col gap-5 overflow-y-auto py-6 pr-6 xl:flex">
-        {/* Card 1: PC Identity, Radial Ring & Compact Accent Callout Banner */}
+        {/* Card 1: PC Identity & Quick Action */}
         <section className="workspace-panel p-5">
-          <div className="flex items-center gap-3">
+          <div className="mb-4 flex items-center gap-3">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[15px] font-bold text-[var(--accent)]">
               {(persisted?.settings.deviceName || 'PC').slice(0, 2).toUpperCase()}
             </div>
@@ -2177,47 +2111,6 @@ export default function App() {
                 {persisted?.settings.deviceName || 'Windows PC'}
               </div>
               <div className="tabular-nums truncate font-mono text-[12px] text-[var(--ink-muted)]">
-                IP {localIp}
-              </div>
-            </div>
-          </div>
-
-          {/* Radial Donut Progress Ring + Real Status Metric */}
-          <div className="my-5 flex items-center gap-4">
-            <div className="relative flex h-20 w-20 shrink-0 items-center justify-center">
-              <svg className="h-20 w-20 -rotate-90" viewBox="0 0 80 80" aria-hidden="true">
-                <circle
-                  cx="40"
-                  cy="40"
-                  r="34"
-                  fill="none"
-                  stroke="var(--accent-soft)"
-                  strokeWidth="7"
-                />
-                <circle
-                  cx="40"
-                  cy="40"
-                  r="34"
-                  fill="none"
-                  stroke="var(--accent)"
-                  strokeWidth="7"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                />
-              </svg>
-              <span className="tabular-nums absolute text-[15px] font-bold text-[var(--ink-primary)]">
-                {session.status === 'connected' ? `${stats.fps}f` : `${devices.length}`}
-              </span>
-            </div>
-            <div>
-              <div className="text-[12px] font-medium text-[var(--ink-muted)]">
-                {session.status === 'connected' ? 'Status Sesi' : 'Status LAN'}
-              </div>
-              <div className="text-[20px] font-bold text-[var(--ink-primary)]">
-                {session.status === 'connected' ? 'Aktif' : 'Siaga'}
-              </div>
-              <div className="tabular-nums font-mono text-[11.5px] text-[var(--ink-muted)]">
                 ID {persisted ? formatId9(persisted.deviceId9) : '---'}
               </div>
             </div>
@@ -2251,7 +2144,8 @@ export default function App() {
           </div>
         </section>
 
-        {/* Card 2: Breakdown Details Card (Real Live Metrics) */}
+        {/* Card 2: Breakdown Details Card (hanya tampil jika statistik aktif di Pengaturan) */}
+        {showMetrics && (
         <section className="workspace-panel p-5">
           <h3 className="mb-3 text-[16px] font-semibold text-[var(--ink-primary)]">
             {isEn ? 'Session Telemetry' : 'Detail Sesi'}
@@ -2298,6 +2192,7 @@ export default function App() {
             ))}
           </div>
         </section>
+        )}
       </aside>
       )}
 

@@ -11,7 +11,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 
 let mainWindow: BrowserWindow | null = null;
 let savedNormalBounds: Electron.Rectangle | null = null;

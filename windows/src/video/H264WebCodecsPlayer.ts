@@ -15,8 +15,8 @@ export interface PlayerStats {
  * Selalu memanggil videoFrame.close() segera setelah render agar tidak terjadi memory leak.
  */
 export class H264WebCodecsPlayer {
-  private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D | null;
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D | null;
   private readonly onStats: (stats: PlayerStats) => void;
   private readonly onError: (message: string) => void;
   private readonly onRequestKeyframe?: () => void;
@@ -46,6 +46,16 @@ export class H264WebCodecsPlayer {
     this.onStats = onStats;
     this.onError = onError;
     this.onRequestKeyframe = onRequestKeyframe;
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  setCanvas(nextCanvas: HTMLCanvasElement): void {
+    if (this.canvas === nextCanvas) return;
+    this.canvas = nextCanvas;
+    this.ctx = nextCanvas.getContext('2d', { alpha: false, desynchronized: true });
   }
 
   static isSupported(): boolean {

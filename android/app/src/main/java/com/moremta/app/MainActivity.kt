@@ -598,6 +598,7 @@ private fun MoremtaMainApp(
 
                     1 -> ControllerMonochromeScreen(
                         myDeviceId9 = appState.deviceId9,
+                        showStatsOverlaySetting = appState.settings.showPerformanceMetrics,
                         controllerState = controllerState,
                         discoveredDevices = discoveredDevices,
                         isEn = isEn,
@@ -796,39 +797,39 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // 2-Column Paired KPI Cards: Left Inverted Obsidian (#111113) + Right Pure White (#FFFFFF)
-        Row(
+        // Full-Width Hero ID LAN Card (Status Siaga dihapus sesuai permintaan)
+        TactileCard(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            containerColor = MaterialTheme.colorScheme.primary,
+            onClick = onCopyId,
         ) {
-            // Left Inverted Hero Stat Card (at most 1 inverted card per screen!)
-            TactileCard(
-                modifier = Modifier.weight(1.15f),
-                containerColor = MaterialTheme.colorScheme.primary,
-                onClick = onCopyId,
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "ID LAN",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.7f),
-                        )
-                        Icon(
-                            Icons.Default.ContentCopy,
-                            contentDescription = "Salin ID",
-                            tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isEn) "THIS DEVICE 9-DIGIT ID" else "ID 9 DIGIT PERANGKAT INI",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
+                    )
+                    Icon(
+                        Icons.Default.ContentCopy,
+                        contentDescription = "Salin ID",
+                        tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = CryptoUtils.formatDeviceId9(appState.deviceId9),
-                        fontSize = 20.sp,
+                        fontSize = 26.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.4).sp,
@@ -837,51 +838,14 @@ private fun HostMonochromeScreen(
                     )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f),
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
                     ) {
                         Text(
                             text = if (isEn) "Tap to copy" else "Ketuk salin",
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            // Right Pure-White Sibling Card (Status saja — Ganti ID dipindah ke Pengaturan)
-            TactileCard(
-                modifier = Modifier.weight(0.85f),
-                containerColor = MaterialTheme.colorScheme.surface,
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "STATUS",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = when {
-                            hostState.connectedClientName != null -> if (isEn) "Live" else "Aktif"
-                            hostState.isStandbyOnline -> if (isEn) "Ready" else "Siaga"
-                            else -> "Offline"
-                        },
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            text = if (appState.settings.passwordEnabled) "Password" else "ID 9 Digit",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -1075,6 +1039,7 @@ private fun SquircleIcon(icon: ImageVector) {
 @Composable
 private fun ControllerMonochromeScreen(
     myDeviceId9: String,
+    showStatsOverlaySetting: Boolean,
     controllerState: ControllerSessionState,
     discoveredDevices: List<DiscoveredDevice>,
     isEn: Boolean,
@@ -1110,7 +1075,7 @@ private fun ControllerMonochromeScreen(
             controllerState.hostPlatform.equals("windows", ignoreCase = true)
         var useTrackpadMode by remember(isWindowsTarget) { mutableStateOf(isWindowsTarget) }
         var zoomScale by remember { mutableFloatStateOf(1f) }
-        var showStatsOverlay by remember { mutableStateOf(true) }
+        val showStatsOverlay = showStatsOverlaySetting
         // Posisi kursor virtual 0..1 agar SELALU terlihat di layar HP dan 100% sinkron dengan kursor Windows
         var cursorNormX by remember { mutableFloatStateOf(0.5f) }
         var cursorNormY by remember { mutableFloatStateOf(0.5f) }
@@ -1723,23 +1688,24 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        // Discovered LAN Devices (Compact Action List cards)
+        // Discovered LAN Devices (saring perangkat sendiri agar tidak pernah muncul di daftar!)
+        val otherDevices = discoveredDevices.filter { it.id != myDeviceId9 }
         Text(
-            if (isEn) "Nearby on Wi-Fi (${discoveredDevices.size})" else "Perangkat di Wi-Fi (${discoveredDevices.size})",
+            if (isEn) "Nearby Devices (${otherDevices.size})" else "Perangkat Lain di Wi-Fi (${otherDevices.size})",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        if (discoveredDevices.isEmpty()) {
+        if (otherDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    if (isEn) "Scanning local Wi-Fi via mDNS & UDP..." else "Memindai HP lain di Wi-Fi yang sama...",
+                    if (isEn) "Auto-detecting other devices on the same Wi-Fi..." else "Mendeteksi otomatis perangkat lain di Wi-Fi yang sama...",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
                 )
             }
         } else {
-            discoveredDevices.forEachIndexed { idx, dev ->
+            otherDevices.forEachIndexed { idx, dev ->
                 TactileCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -2038,20 +2004,6 @@ private fun SettingsMonochromeScreen(
                 shape = RoundedCornerShape(999.dp),
                 onClick = { onUpdateSettings { it.copy(deviceName = nameDraft.trim().ifBlank { it.deviceName }) } },
             ) { Text(if (isEn) "Save Name" else "Simpan Nama") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("id" to "Indonesia", "en" to "English").forEach { (code, label) ->
-                    PillChoice(label = label, selected = s.language == code) {
-                        onUpdateSettings { it.copy(language = code) }
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("light" to (if (isEn) "Light" else "Terang"), "dark" to (if (isEn) "Dark" else "Gelap"), "system" to (if (isEn) "System" else "Sistem")).forEach { (code, label) ->
-                    PillChoice(label = label, selected = s.theme == code) {
-                        onUpdateSettings { it.copy(theme = code) }
-                    }
-                }
-            }
             SettingSwitchRow(if (isEn) "Keep Screen On" else "Jaga Layar Menyala", s.keepScreenOnStandby) { v ->
                 onUpdateSettings { it.copy(keepScreenOnStandby = v) }
             }
@@ -2071,8 +2023,43 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 2. Keamanan
-        SettingsGroupCard(if (isEn) "2. Security" else "2. Keamanan") {
+        // 2. Bahasa & Mode Tampilan (judul terpisah, tidak bertumpuk di Umum)
+        SettingsGroupCard(if (isEn) "2. Language & Appearance" else "2. Bahasa & Mode Tampilan") {
+            Text(
+                text = if (isEn) "App Language" else "Bahasa Aplikasi",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("id" to "Indonesia", "en" to "English").forEach { (code, label) ->
+                    PillChoice(label = label, selected = s.language == code, modifier = Modifier.weight(1f)) {
+                        onUpdateSettings { it.copy(language = code) }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Text(
+                text = if (isEn) "Day / Night Mode" else "Mode Siang & Malam",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "light" to (if (isEn) "Day" else "Siang"),
+                    "dark" to (if (isEn) "Night" else "Malam"),
+                    "system" to (if (isEn) "System" else "Sistem"),
+                ).forEach { (code, label) ->
+                    PillChoice(label = label, selected = s.theme == code, modifier = Modifier.weight(1f)) {
+                        onUpdateSettings { it.copy(theme = code) }
+                    }
+                }
+            }
+        }
+
+        // 3. Keamanan
+        SettingsGroupCard(if (isEn) "3. Security" else "3. Keamanan") {
             SettingSwitchRow(if (isEn) "Require Accept/Reject" else "Wajib Konfirmasi Terima/Tolak", s.requireAcceptReject) { v ->
                 onUpdateSettings { it.copy(requireAcceptReject = v) }
             }
@@ -2112,8 +2099,8 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 3. Kualitas, Kelancaran & Folder File (1 pengaturan tunggal, rapi tanpa tombol teknis yang tidak perlu)
-        SettingsGroupCard(if (isEn) "3. Quality, Smoothness & Files" else "3. Kualitas, Kelancaran & File") {
+        // 4. Kualitas, Kelancaran & Folder File (1 pengaturan tunggal, rapi tanpa tombol teknis yang tidak perlu)
+        SettingsGroupCard(if (isEn) "4. Quality, Smoothness & Files" else "4. Kualitas, Kelancaran & File") {
             Text(
                 if (isEn) "Single setting for image quality, speed & smoothness" else "Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran",
                 fontSize = 12.5.sp,
@@ -2142,6 +2129,12 @@ private fun SettingsMonochromeScreen(
                     }
                 }
             }
+            SettingSwitchRow(
+                if (isEn) "Show WSS / FPS / Ping statistics" else "Tampilkan statistik WSS / FPS / Ping",
+                s.showPerformanceMetrics,
+            ) { v ->
+                onUpdateSettings { it.copy(showPerformanceMetrics = v) }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             OutlinedTextField(
                 value = folderDraft,
@@ -2166,8 +2159,8 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 4. Pembaruan Aplikasi (GitHub Release) — Tombol khusus warna Hijau
-        SettingsGroupCard(if (isEn) "4. App Updates (GitHub)" else "4. Pembaruan Aplikasi (GitHub)") {
+        // 5. Pembaruan Aplikasi (GitHub Release) — Tombol khusus warna Hijau
+        SettingsGroupCard(if (isEn) "5. App Updates (GitHub)" else "5. Pembaruan Aplikasi (GitHub)") {
             Text("Versi saat ini: v${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(
                 enabled = !checkingUpdate,
@@ -2220,8 +2213,8 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 5. Wizard Izin & Diagnosa
-        SettingsGroupCard(if (isEn) "5. Permissions & Diagnostics" else "5. Wizard Izin & Diagnosa") {
+        // 6. Wizard Izin & Diagnosa
+        SettingsGroupCard(if (isEn) "6. Permissions & Diagnostics" else "6. Wizard Izin & Diagnosa") {
             PermissionRow(if (isEn) "Accessibility Service" else "Layanan Aksesibilitas", a11yActive) {
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
