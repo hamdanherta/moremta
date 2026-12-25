@@ -49,8 +49,11 @@ class MoremtaAccessibilityService : AccessibilityService() {
         instance = this
         _isConnected.value = true
         // Jaga server WSS & penemuan LAN tetap hidup lewat Aksesibilitas meski app dihapus dari Recent Apps!
-        StandbyForegroundService.ensureRunning(this)
-        HostSessionManager.ensureStandbyListening(this)
+        // Dibungkus runCatching agar ForegroundServiceStartNotAllowedException di Android 14–16 TIDAK PERNAH mematikan layanan Aksesibilitas!
+        runCatching { HostSessionManager.ensureStandbyListening(applicationContext) }
+            .onFailure { Log.w(TAG, "Gagal mulai standby WSS dari Aksesibilitas: ${it.message}") }
+        runCatching { StandbyForegroundService.ensureRunning(applicationContext) }
+            .onFailure { Log.w(TAG, "StandbyFGS dilewati di latar belakang (Android 14+): ${it.message}") }
         Log.i(TAG, "MoremtaAccessibilityService terhubung — Standby WSS aktif")
     }
 

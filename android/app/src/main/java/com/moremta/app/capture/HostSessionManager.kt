@@ -212,7 +212,7 @@ object HostSessionManager {
                                 )
                             } else if (needCapture) {
                                 // Aksesibilitas belum aktif, terpaksa minta izin MediaProjection di layar depan
-                                bringAppToFrontForPrompt(ctx, "Koneksi Password Diterima", "$clientName terhubung — aktifkan Kontrol Sentuh agar tanpa popup.")
+                                bringAppToFrontForPrompt(ctx, "Koneksi Masuk", "$clientName terhubung — aktifkan Kontrol Sentuh agar tanpa popup.")
                             }
                         }
 
