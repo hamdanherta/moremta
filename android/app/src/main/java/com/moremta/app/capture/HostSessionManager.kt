@@ -83,6 +83,36 @@ object HostSessionManager {
     val isCaptureAttached: Boolean
         get() = mediaProjection != null && encoder != null
 
+    /**
+     * Watchdog ringan: memastikan server WSS port 47800 benar-benar masih mendengarkan.
+     * Jika sistem / HyperOS sempat menutup socket di latar belakang, langsung bind ulang otomatis!
+     */
+    fun verifyStandbyServerAlive(context: Context) {
+        val ctx = context.applicationContext
+        scope.launch {
+            val current = wsServer
+            if (current == null || !current.isListening) {
+                wsServer = null
+                ensureStandbyListening(ctx)
+                return@launch
+            }
+            val reachable = runCatching {
+                java.net.Socket().use { s ->
+                    s.connect(java.net.InetSocketAddress("127.0.0.1", activePort), 350)
+                    true
+                }
+            }.getOrDefault(false)
+            if (!reachable) {
+                Log.w(TAG, "Watchdog: port $activePort tidak merespons, menyalakan ulang server WSS...")
+                runCatching { wsServer?.stop() }
+                wsServer = null
+                ensureStandbyListening(ctx)
+            } else {
+                HostRuntimeState.refreshLocalIp()
+            }
+        }
+    }
+
     @Synchronized
     fun ensureStandbyListening(context: Context) {
         val ctx = context.applicationContext

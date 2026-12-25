@@ -188,6 +188,7 @@ import com.moremta.app.transfer.TransferDirection
 import com.moremta.app.transfer.TransferStatus
 import com.moremta.app.util.AndroidUpdateInfo
 import com.moremta.app.util.GitHubUpdater
+import com.moremta.app.util.NetworkUtils
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import java.io.File
@@ -599,31 +600,41 @@ private fun MoremtaMainApp(
                                 null,
                             )
                         },
-                        onConnectById = { digits ->
-                            if (digits == appState.deviceId9) {
-                                Toast.makeText(
-                                    context,
-                                    if (isEn) "That is this phone's own ID." else "ID ini milik HP Anda sendiri. Masukkan ID perangkat lain.",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                        onConnectById = { rawInput ->
+                            val trimmed = rawInput.trim()
+                            val ipMatch = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").matchEntire(trimmed)
+                            if (ipMatch != null) {
+                                val targetIp = ipMatch.groupValues[1]
+                                val targetPort = ipMatch.groupValues[2].toIntOrNull() ?: ProtocolConstants.DEFAULT_PORT
+                                selectedTab = 1
+                                remoteClient.connect(targetIp, targetPort, "ip", null, null)
                             } else {
-                                val live = discoveredDevices.firstOrNull { it.id == digits }
-                                val saved = appState.savedDevices.firstOrNull { it.deviceId9 == digits }
-                                when {
-                                    live != null -> {
-                                        selectedTab = 1
-                                        remoteClient.connect(live.ip, live.port, "id", live.id, null)
-                                    }
-                                    saved != null && saved.lastIp.isNotBlank() -> {
-                                        selectedTab = 1
-                                        remoteClient.connect(saved.lastIp, saved.port, "id", saved.deviceId9, null)
-                                    }
-                                    else -> {
-                                        Toast.makeText(
-                                            context,
-                                            if (isEn) "Device ID not found on Wi-Fi yet." else "ID belum ditemukan di Wi-Fi. Pastikan perangkat aktif di jaringan sama.",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
+                                val digits = CryptoUtils.normalizeDeviceId9(trimmed)
+                                if (digits == appState.deviceId9) {
+                                    Toast.makeText(
+                                        context,
+                                        if (isEn) "That is this phone's own ID." else "ID ini milik HP Anda sendiri. Masukkan ID perangkat lain.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                } else {
+                                    val live = discoveredDevices.firstOrNull { it.id == digits }
+                                    val saved = appState.savedDevices.firstOrNull { it.deviceId9 == digits }
+                                    when {
+                                        live != null -> {
+                                            selectedTab = 1
+                                            remoteClient.connect(live.ip, live.port, "id", live.id, null)
+                                        }
+                                        saved != null && saved.lastIp.isNotBlank() -> {
+                                            selectedTab = 1
+                                            remoteClient.connect(saved.lastIp, saved.port, "id", saved.deviceId9, null)
+                                        }
+                                        else -> {
+                                            Toast.makeText(
+                                                context,
+                                                if (isEn) "Device ID not found on Wi-Fi yet." else "ID belum ditemukan di Wi-Fi. Pakai IP Tailscale (100.x.x.x) untuk beda jaringan.",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
                                     }
                                 }
                             }
@@ -932,6 +943,25 @@ private fun HostMonochromeScreen(
                         )
                     }
                 }
+                val tailscaleIp = remember(hostState.localIp) { NetworkUtils.getTailscaleIpv4() }
+                if (tailscaleIp != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { copyText(ctx, tailscaleIp, "IP Tailscale") },
+                    ) {
+                        Text(
+                            text = "Tailscale (Internet): $tailscaleIp • Salin",
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -1071,41 +1101,46 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Sambung via ID 9 Digit langsung di Dasbor (otomatis spasi setiap 3 angka!)
+        // Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet 4G/5G/beda Wi-Fi)
         TactileCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (isEn) "Connect via 9-Digit ID" else "Sambung via ID 9 Digit",
+                    text = if (isEn) "Connect via ID or Tailscale IP" else "Sambung via ID atau IP Tailscale",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                 )
                 OutlinedTextField(
                     value = dashIdField,
                     onValueChange = { next ->
-                        val formatted = formatTypingId9(next.text)
+                        val formatted = if (next.text.contains(".") || next.text.contains(":")) {
+                            next.text.filter { it.isDigit() || it == '.' || it == ':' }
+                        } else {
+                            formatTypingId9(next.text)
+                        }
                         dashIdField = TextFieldValue(formatted, selection = TextRange(formatted.length))
                     },
-                    label = { Text("ID 9 Digit (contoh: 230 008 292)") },
+                    label = { Text("ID 9 Digit / IP Tailscale (100.x.x.x)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
-                        val digits = CryptoUtils.normalizeDeviceId9(dashIdField.text)
-                        if (digits.length == 9) {
-                            onConnectById(digits)
+                        val raw = dashIdField.text.trim()
+                        val digits = CryptoUtils.normalizeDeviceId9(raw)
+                        if (raw.contains(".") || digits.length == 9) {
+                            onConnectById(raw)
                         } else {
                             Toast.makeText(
                                 ctx,
-                                if (isEn) "Enter 9 digits." else "Masukkan 9 digit ID perangkat.",
+                                if (isEn) "Enter 9-digit ID or Tailscale IP." else "Masukkan ID 9 digit atau IP Tailscale (misal 100.x.x.x).",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
                     },
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
-                    Text(if (isEn) "Connect via ID" else "Hubungkan via ID", fontWeight = FontWeight.SemiBold)
+                    Text(if (isEn) "Connect" else "Hubungkan", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1932,28 +1967,40 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        // Sambung via ID 9 Digit (otomatis spasi setiap 3 angka)
+        // Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet)
         TactileCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (isEn) "Connect via 9-Digit ID (PC or Phone)" else "Sambung via ID 9 Digit (PC atau HP)",
+                    if (isEn) "Connect via ID or Tailscale IP" else "Sambung via ID atau IP Tailscale",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                 )
                 OutlinedTextField(
                     value = targetIdDraft,
                     onValueChange = { next ->
-                        val formatted = formatTypingId9(next.text)
+                        val formatted = if (next.text.contains(".") || next.text.contains(":")) {
+                            next.text.filter { it.isDigit() || it == '.' || it == ':' }
+                        } else {
+                            formatTypingId9(next.text)
+                        }
                         targetIdDraft = TextFieldValue(formatted, selection = TextRange(formatted.length))
                     },
-                    label = { Text("ID 9 Digit (contoh: 230 008 292)") },
+                    label = { Text("ID 9 Digit / IP Tailscale (100.x.x.x)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
-                        val digits = CryptoUtils.normalizeDeviceId9(targetIdDraft.text)
+                        val raw = targetIdDraft.text.trim()
+                        val ipMatch = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").matchEntire(raw)
+                        if (ipMatch != null) {
+                            val ip = ipMatch.groupValues[1]
+                            val port = ipMatch.groupValues[2].toIntOrNull() ?: ProtocolConstants.DEFAULT_PORT
+                            onConnect(ip, port, "ip", null, null)
+                            return@Button
+                        }
+                        val digits = CryptoUtils.normalizeDeviceId9(raw)
                         if (digits == myDeviceId9) {
                             Toast.makeText(
                                 ctx,

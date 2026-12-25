@@ -35,4 +35,32 @@ object NetworkUtils {
     fun getPrimaryLocalIpv4(): String {
         return getLocalIpv4Addresses().firstOrNull() ?: "Tidak terhubung Wi-Fi"
     }
+
+    /**
+     * Mendeteksi alamat IPv4 Tailscale (rentang CGNAT 100.64.0.0/10, misal 100.x.y.z)
+     * agar perangkat bisa diakses dari mana saja lewat internet (4G/5G/beda Wi-Fi).
+     */
+    fun getTailscaleIpv4(): String? {
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (iface in interfaces) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val addresses = iface.inetAddresses
+                while (addresses.hasMoreElements()) {
+                    val addr = addresses.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val b = addr.address
+                        if (b.size == 4) {
+                            val first = b[0].toInt() and 0xFF
+                            val second = b[1].toInt() and 0xFF
+                            if (first == 100 && second in 64..127) {
+                                return addr.hostAddress
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
 }

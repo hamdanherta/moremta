@@ -12,7 +12,22 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '3.1.1';
+const APP_VERSION = '3.2.0';
+
+function getTailscaleIpv4(): string | null {
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    for (const info of list || []) {
+      if (info.family === 'IPv4' && !info.internal) {
+        const parts = info.address.split('.').map(Number);
+        if (parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) {
+          return info.address;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 // Single-Instance Lock: jika Moremta.exe sudah berjalan di System Tray, buka jendela yang sudah ada (anti EADDRINUSE!)
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -124,6 +139,7 @@ function registerIpc() {
     session: wssClient.getSnapshot(),
     hostStatus: wssHost.getStatus(),
     localIp: getPrimaryLocalIpv4(),
+    tailscaleIp: getTailscaleIpv4(),
     hostname: os.hostname(),
     appVersion: APP_VERSION,
   }));
@@ -212,15 +228,27 @@ function registerIpc() {
   });
 
   ipcMain.handle('moremta:connect-by-id', async (_e, rawId: string) => {
-    const clean = rawId.replace(/\D/g, '');
+    const trimmed = rawId.trim();
+    const ipMatch = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/);
+    if (ipMatch) {
+      const targetIp = ipMatch[1];
+      const targetPort = ipMatch[2] ? Number(ipMatch[2]) : store.getState().settings.defaultPort;
+      wssClient.connect({
+        ip: targetIp,
+        port: targetPort,
+        connectMethod: 'ip',
+      });
+      return { ok: true, ip: targetIp, port: targetPort, name: targetIp };
+    }
+    const clean = trimmed.replace(/\D/g, '');
     if (clean.length !== 9) {
-      return { ok: false, error: 'ID perangkat harus 9 digit angka (contoh: 482 917 305).' };
+      return { ok: false, error: 'Masukkan ID 9 digit (contoh: 482 917 305) atau IP Tailscale (contoh: 100.x.x.x).' };
     }
     const found = await discovery.resolveById(clean, 4500);
     if (!found) {
       return {
         ok: false,
-        error: `Perangkat dengan ID ${clean} tidak ditemukan di jaringan lokal. Pastikan HP sudah menekan "Mulai Bagikan Layar" di Wi-Fi yang sama.`,
+        error: `Perangkat dengan ID ${clean} tidak ditemukan di Wi-Fi lokal. Untuk beda jaringan (4G/5G), masukkan IP Tailscale HP (100.x.x.x).`,
       };
     }
     wssClient.connect({

@@ -11,8 +11,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -25,6 +29,16 @@ import com.moremta.app.R
  */
 class StandbyForegroundService : Service() {
 
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            HostSessionManager.verifyStandbyServerAlive(applicationContext)
+            watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -32,8 +46,45 @@ class StandbyForegroundService : Service() {
         val notif = buildNotification()
         val includeMedia = intent?.getBooleanExtra(EXTRA_INCLUDE_MEDIA, false) == true
         startForegroundSafe(notif, includeMedia)
+        acquireKeepAliveLocks()
         HostSessionManager.ensureStandbyListening(this)
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
         return START_STICKY
+    }
+
+    private fun acquireKeepAliveLocks() {
+        runCatching {
+            if (wakeLock == null || wakeLock?.isHeld != true) {
+                val pm = getSystemService(PowerManager::class.java)
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "moremta:standby_wake")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+        runCatching {
+            if (wifiLock == null || wifiLock?.isHeld != true) {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "moremta:standby_wifi")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wifiLock = null
     }
 
     private fun startForegroundSafe(notif: Notification, includeMedia: Boolean) {
@@ -67,6 +118,8 @@ class StandbyForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        releaseKeepAliveLocks()
         scheduleImmediateRestart()
         super.onDestroy()
     }
@@ -134,6 +187,7 @@ class StandbyForegroundService : Service() {
         private const val CHANNEL_ID = "moremta_standby_bg"
         private const val NOTIFICATION_ID = 4779
         private const val EXTRA_INCLUDE_MEDIA = "include_media"
+        private const val WATCHDOG_INTERVAL_MS = 15_000L
 
         fun ensureRunning(context: Context, includeMediaTypes: Boolean = false) {
             val intent = Intent(context, StandbyForegroundService::class.java).apply {

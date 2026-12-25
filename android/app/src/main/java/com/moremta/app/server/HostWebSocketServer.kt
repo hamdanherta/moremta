@@ -166,6 +166,9 @@ class HostWebSocketServer(
     val isBusy: Boolean
         get() = activeControlConn.get() != null
 
+    val isListening: Boolean
+        get() = server != null
+
     fun start() {
         if (server != null) return
         val sslContext = buildSslContext(tlsIdentity)

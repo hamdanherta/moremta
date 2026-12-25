@@ -217,6 +217,7 @@ interface MoremtaDesktopApi {
     session: SessionSnapshot;
     hostStatus: HostServerStatus;
     localIp: string;
+    tailscaleIp?: string | null;
     hostname: string;
     appVersion: string;
   }>;
@@ -328,6 +329,7 @@ export default function App() {
     hostMicRequested: false,
   });
   const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
+  const [tailscaleIp, setTailscaleIp] = useState<string | null>(null);
   const [availableCameras, setAvailableCameras] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [availableMics, setAvailableMics] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string } | null>(null);
@@ -461,6 +463,7 @@ export default function App() {
       setPersisted(res.persisted);
       setSession(res.session);
       if (res.hostStatus) setHostStatus(res.hostStatus);
+      setTailscaleIp(res.tailscaleIp || null);
       setManualPort(String(res.persisted.settings.defaultPort));
     });
 
@@ -716,25 +719,33 @@ export default function App() {
   const handleConnectById = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!api) return;
-    const digits = targetIdInput.replace(/\D/g, '');
-    if (digits.length !== 9) {
-      showToast(isEn ? 'Enter a 9-digit device ID.' : 'Masukkan ID 9 digit perangkat (contoh: 552 491 675).');
-      return;
-    }
-    if (persisted?.deviceId9 && digits === persisted.deviceId9.replace(/\D/g, '')) {
-      showToast(
-        isEn
-          ? 'That is this PC’s own ID. Enter another device’s 9-digit ID.'
-          : 'ID ini milik PC Anda sendiri. Masukkan ID 9 digit perangkat lain.',
-      );
-      return;
+    const raw = targetIdInput.trim();
+    const isIp = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/.test(raw);
+    if (!isIp) {
+      const digits = raw.replace(/\D/g, '');
+      if (digits.length !== 9) {
+        showToast(
+          isEn
+            ? 'Enter a 9-digit ID or Tailscale IP (e.g. 100.x.x.x).'
+            : 'Masukkan ID 9 digit (contoh: 552 491 675) atau IP Tailscale (contoh: 100.x.x.x).',
+        );
+        return;
+      }
+      if (persisted?.deviceId9 && digits === persisted.deviceId9.replace(/\D/g, '')) {
+        showToast(
+          isEn
+            ? 'That is this PC’s own ID. Enter another device’s ID.'
+            : 'ID ini milik PC Anda sendiri. Masukkan ID perangkat lain.',
+        );
+        return;
+      }
     }
     setTab('remote');
     setIsResolvingId(true);
     try {
-      const res = await api.connectById(digits);
+      const res = await api.connectById(isIp ? raw : raw.replace(/\D/g, ''));
       if (!res.ok) {
-        showToast(res.error || 'Perangkat tidak ditemukan di jaringan lokal.');
+        showToast(res.error || 'Perangkat tidak ditemukan.');
       }
     } finally {
       setIsResolvingId(false);
@@ -1163,6 +1174,18 @@ export default function App() {
                       <div className="tabular-nums mt-0.5 font-mono text-[26px] font-bold tracking-tight">
                         {persisted ? formatId9(persisted.deviceId9) : '---'}
                       </div>
+                      {tailscaleIp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(tailscaleIp);
+                            showToast(`IP Tailscale disalin: ${tailscaleIp}`);
+                          }}
+                          className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11.5px] font-semibold text-white hover:bg-white/25"
+                        >
+                          <span>Tailscale (Internet): {tailscaleIp}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5">
@@ -1192,10 +1215,10 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* Panel 1.5: Sambung via ID 9 Digit langsung di Dasbor (otomatis spasi tiap 3 angka!) */}
+                {/* Panel 1.5: Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet 4G/5G/beda Wi-Fi) */}
                 <section className="workspace-panel p-5">
                   <h3 className="mb-3 text-[15px] font-semibold text-[var(--ink-primary)]">
-                    {isEn ? 'Connect via 9-Digit ID' : 'Sambung via ID 9 Digit'}
+                    {isEn ? 'Connect via 9-Digit ID or Tailscale IP' : 'Sambung via ID 9 Digit atau IP Tailscale'}
                   </h3>
                   <form onSubmit={handleConnectById} className="flex flex-wrap items-center gap-2.5">
                     <div className="flex flex-1 min-w-[220px] items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5">
@@ -1203,11 +1226,17 @@ export default function App() {
                       <input
                         ref={idInputRef}
                         type="text"
-                        inputMode="numeric"
-                        aria-label="ID 9 Digit Perangkat"
+                        aria-label="ID 9 Digit atau IP Tailscale"
                         value={targetIdInput}
-                        onChange={(e) => setTargetIdInput(formatId9(e.target.value))}
-                        placeholder={isEn ? 'Example: 542 991 905' : 'Contoh: 542 991 905'}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v.includes('.') || v.includes(':')) {
+                            setTargetIdInput(v.replace(/[^0-9.:]/g, ''));
+                          } else {
+                            setTargetIdInput(formatId9(v));
+                          }
+                        }}
+                        placeholder={isEn ? 'ID (542 991 905) or Tailscale IP (100.x.x.x)' : 'ID (542 991 905) atau IP Tailscale (100.x.x.x)'}
                         className="tabular-nums w-full bg-transparent font-mono text-[14.5px] font-semibold tracking-wider text-[var(--ink-primary)] placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-[var(--ink-muted)] focus:outline-none"
                       />
                     </div>
