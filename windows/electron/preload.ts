@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '1.5.0',
+  appVersion: '1.6.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
     ipcRenderer.invoke('moremta:host-respond-auth', payload),
   hostSendChat: (text: string) => ipcRenderer.invoke('moremta:host-send-chat', text),
   sendChat: (text: string) => ipcRenderer.invoke('moremta:chat-send', text),
+  setPhoneWindowMode: (enabled: boolean, alwaysOnTop = true) =>
+    ipcRenderer.invoke('moremta:set-phone-window-mode', { enabled, alwaysOnTop }),
   hostDisconnectClient: () => ipcRenderer.invoke('moremta:host-disconnect-client'),
   checkUpdate: () => ipcRenderer.invoke('moremta:check-update'),
   downloadUpdate: (url: string, fileName: string) => ipcRenderer.invoke('moremta:download-update', { url, fileName }),

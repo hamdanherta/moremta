@@ -15,6 +15,8 @@ import {
   MonitorSmartphone,
   Moon,
   PanelLeft,
+  PictureInPicture2,
+  Pin,
   Radio,
   RefreshCw,
   Search,
@@ -206,6 +208,7 @@ interface MoremtaDesktopApi {
   hostRespondAuth: (payload: boolean | { accept: boolean; allowInput?: boolean; allowClipboard?: boolean }) => Promise<boolean>;
   hostSendChat: (text: string) => Promise<boolean>;
   sendChat: (text: string) => Promise<boolean>;
+  setPhoneWindowMode: (enabled: boolean, alwaysOnTop?: boolean) => Promise<boolean>;
   hostDisconnectClient: () => Promise<boolean>;
   checkUpdate: () => Promise<GitHubUpdateResult>;
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
@@ -340,6 +343,9 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isFullStage, setIsFullStage] = useState(true);
+  const [isPhoneWindowMode, setIsPhoneWindowMode] = useState(false);
+  const [phoneWindowPinned, setPhoneWindowPinned] = useState(true);
+  const [dismissedErrorText, setDismissedErrorText] = useState<string | null>(null);
   const [showSidebarInRemote, setShowSidebarInRemote] = useState(false);
   const [showStatsOverlay, setShowStatsOverlay] = useState(true);
   const [showShortcutsBar, setShowShortcutsBar] = useState(false);
@@ -388,6 +394,25 @@ export default function App() {
   }, [persisted?.settings.theme]);
 
   useEffect(() => {
+    if (!session.errorText) {
+      setDismissedErrorText(null);
+      return;
+    }
+    setDismissedErrorText(null);
+    const timer = window.setTimeout(() => {
+      setDismissedErrorText(session.errorText);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [session.errorText]);
+
+  useEffect(() => {
+    if (session.status !== 'connected' && isPhoneWindowMode) {
+      setIsPhoneWindowMode(false);
+      api?.setPhoneWindowMode(false, false);
+    }
+  }, [session.status, isPhoneWindowMode, api]);
+
+  useEffect(() => {
     if (!api) return;
     api.getState().then((res) => {
       setPersisted(res.persisted);
@@ -418,6 +443,7 @@ export default function App() {
           canvasRef.current,
           (s) => setStats(s),
           (err) => showToast(err),
+          () => api.sendVideoControl({ action: 'request_keyframe' }),
         );
       }
       playerRef.current?.feedPacket(decoded);
@@ -468,7 +494,15 @@ export default function App() {
     if (!api) return;
     const digits = targetIdInput.replace(/\D/g, '');
     if (digits.length !== 9) {
-      showToast(isEn ? 'Enter a 9-digit Android ID.' : 'Masukkan ID 9 digit HP Android (contoh: 552 491 675).');
+      showToast(isEn ? 'Enter a 9-digit device ID.' : 'Masukkan ID 9 digit perangkat (contoh: 552 491 675).');
+      return;
+    }
+    if (persisted?.deviceId9 && digits === persisted.deviceId9.replace(/\D/g, '')) {
+      showToast(
+        isEn
+          ? 'That is this PC’s own ID. Enter another device’s 9-digit ID.'
+          : 'ID ini milik PC Anda sendiri. Masukkan ID 9 digit perangkat lain.',
+      );
       return;
     }
     setTab('remote');
@@ -892,9 +926,17 @@ export default function App() {
         </header>
         )}
 
-        {session.errorText && (
-          <div className="mb-4 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
-            {session.errorText}
+        {session.errorText && session.errorText !== dismissedErrorText && (
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-2.5 text-[12.5px] font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+            <span className="min-w-0 flex-1">{session.errorText}</span>
+            <button
+              type="button"
+              onClick={() => setDismissedErrorText(session.errorText)}
+              aria-label="Tutup peringatan"
+              className="shrink-0 rounded-full px-2 py-0.5 text-[14px] font-bold hover:bg-red-200/60 dark:hover:bg-red-900/60"
+            >
+              ×
+            </button>
           </div>
         )}
 
@@ -1109,6 +1151,105 @@ export default function App() {
                   )}
                 </section>
               </>
+            ) : isPhoneWindowMode ? (
+              /* MODE JENDELA HP (Pop-out Floating Phone Window — geser bebas & drag-drop file langsung!) */
+              <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-[var(--surface-panel)] p-2 shadow-lg">
+                <div className="mb-1.5 flex items-center justify-between gap-1.5 border-b border-[var(--border-row)] pb-1.5">
+                  <span className="truncate text-[12px] font-bold text-[var(--ink-primary)]">
+                    {session.hostName} • {stats.fps} FPS
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextPin = !phoneWindowPinned;
+                        setPhoneWindowPinned(nextPin);
+                        api?.setPhoneWindowMode(true, nextPin);
+                      }}
+                      title={phoneWindowPinned ? 'Lepas Always-on-Top' : 'Sematkan di Atas Aplikasi Lain'}
+                      className={`rounded-full p-1 ${
+                        phoneWindowPinned ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
+                      }`}
+                    >
+                      <Pin className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => api?.pickAndSendFile()}
+                      title="Kirim File ke HP"
+                      className="btn-capsule-outline rounded-full p-1"
+                    >
+                      <Upload className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPhoneWindowMode(false);
+                        api?.setPhoneWindowMode(false, false);
+                      }}
+                      title="Kembali ke Mode Penuh"
+                      className="btn-capsule-outline rounded-full p-1"
+                    >
+                      <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPhoneWindowMode(false);
+                        api?.setPhoneWindowMode(false, false);
+                        api?.disconnect();
+                      }}
+                      className="rounded-full bg-[var(--danger)] px-2.5 py-0.5 text-[11px] font-bold text-white"
+                    >
+                      Putus
+                    </button>
+                  </div>
+                </div>
+                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-slate-950">
+                  <div
+                    className="relative flex h-full items-center justify-center"
+                    style={{
+                      aspectRatio:
+                        stats.width > 0 && stats.height > 0
+                          ? `${stats.width} / ${stats.height}`
+                          : session.videoWidth > 0 && session.videoHeight > 0
+                            ? `${session.videoWidth} / ${session.videoHeight}`
+                            : '9 / 20',
+                      maxWidth: '100%',
+                      maxHeight: '100%',
+                    }}
+                  >
+                    <canvas
+                      ref={canvasRef}
+                      onPointerDown={handleCanvasPointerDown}
+                      onPointerMove={handleCanvasPointerMove}
+                      onPointerUp={handleCanvasPointerUp}
+                      onPointerCancel={handleCanvasPointerCancel}
+                      onWheel={handleCanvasWheel}
+                      className="h-full w-full object-contain"
+                    />
+                  </div>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-1 pt-1">
+                  {[
+                    { action: 'back', label: 'Back' },
+                    { action: 'home', label: 'Home' },
+                    { action: 'recents', label: 'Recents' },
+                    { action: 'volume_down', label: 'Vol-' },
+                    { action: 'volume_up', label: 'Vol+' },
+                  ].map((btn) => (
+                    <button
+                      key={btn.action}
+                      type="button"
+                      disabled={session.viewOnly}
+                      onClick={() => api?.sendKey({ kind: 'system', action: btn.action })}
+                      className="btn-capsule-outline flex-1 py-1 text-[11px] font-semibold"
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
             ) : (
               /* LIVE CONNECTED STAGE (Full-Screen Landscape Mode with Accessible Navigation) */
               <section className="workspace-panel flex min-h-0 flex-1 flex-col overflow-hidden p-3">
@@ -1273,6 +1414,18 @@ export default function App() {
                       ) : (
                         <Moon className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
                       )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsPhoneWindowMode(true);
+                        api?.setPhoneWindowMode(true, phoneWindowPinned);
+                      }}
+                      title={isEn ? 'Pop-out Floating Phone Window' : 'Mode Jendela HP Mengambang (bisa geser & drag-drop file)'}
+                      className="btn-capsule-outline flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-[var(--accent)]"
+                    >
+                      <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Phone Window' : 'Jendela HP'}</span>
                     </button>
                     <button
                       type="button"
@@ -1835,10 +1988,10 @@ export default function App() {
               </section>
 
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'Smoothness & Video' : 'Kelancaran & Video'}</h3>
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'Quality & Smoothness' : 'Kualitas & Kelancaran'}</h3>
                 <div>
                   <label htmlFor="smooth-profile" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
-                    Profil Kelancaran (Satu Jaringan vs Beda Jaringan)
+                    Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran
                   </label>
                   <select
                     id="smooth-profile"
@@ -1856,25 +2009,11 @@ export default function App() {
                     }
                     className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px]"
                   >
-                    <option value="lan_smooth">Satu Jaringan Lokal (Lancar / Ultra)</option>
-                    <option value="balanced">Seimbang (720p)</option>
-                    <option value="cross_network">Beda Jaringan / Hemat Bandwidth (540p)</option>
+                    <option value="lan_smooth">Lancar — 60 FPS, Latensi Rendah (LAN)</option>
+                    <option value="balanced">Seimbang — 30 FPS, Stabil (720p)</option>
+                    <option value="cross_network">Hemat Data — 15 FPS, Ringan (540p)</option>
                   </select>
                 </div>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={persisted.settings.enableKeyboardShortcuts}
-                    onChange={(e) => updateSetting({ enableKeyboardShortcuts: e.target.checked })}
-                  />
-                  <span>Pintasan keyboard (Alt+Kiri, Alt+H, Alt+R)</span>
-                </label>
-              </section>
-            </div>
-
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-              <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'Network' : 'Jaringan'}</h3>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
@@ -1886,36 +2025,36 @@ export default function App() {
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
-                    checked={persisted.settings.enableUdpFallback}
-                    onChange={(e) => updateSetting({ enableUdpFallback: e.target.checked })}
+                    checked={persisted.settings.enableKeyboardShortcuts}
+                    onChange={(e) => updateSetting({ enableKeyboardShortcuts: e.target.checked })}
                   />
-                  <span>UDP Broadcast Fallback (Port 47801)</span>
-                </label>
-              </section>
-
-              <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">5. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
-                <div className="truncate font-mono text-[12px] text-[var(--ink-muted)]">
-                  {persisted.settings.downloadDir}
-                </div>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={persisted.settings.autoAcceptFilesFromTrusted}
-                    onChange={(e) => updateSetting({ autoAcceptFilesFromTrusted: e.target.checked })}
-                  />
-                  <span>Terima otomatis file masuk</span>
+                  <span>Pintasan keyboard (Alt+Kiri, Alt+H, Alt+R)</span>
                 </label>
               </section>
             </div>
 
             <section className="workspace-panel space-y-3 p-5">
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
+              <div className="truncate font-mono text-[12px] text-[var(--ink-muted)]">
+                {persisted.settings.downloadDir}
+              </div>
+              <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={persisted.settings.autoAcceptFilesFromTrusted}
+                  onChange={(e) => updateSetting({ autoAcceptFilesFromTrusted: e.target.checked })}
+                />
+                <span>Terima otomatis file masuk</span>
+              </label>
+            </section>
+
+            <section className="workspace-panel space-y-3 p-5">
               <h3 className="text-[15px] font-semibold text-[var(--accent)]">
-                6. {isEn ? 'App Updates (GitHub Release)' : 'Pembaruan Aplikasi (GitHub Release)'}
+                5. {isEn ? 'App Updates (GitHub Release)' : 'Pembaruan Aplikasi (GitHub Release)'}
               </h3>
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-[13px] text-[var(--ink-secondary)]">
-                  Versi saat ini: <strong className="text-[var(--ink-primary)]">v{api?.appVersion || '1.1.0'}</strong>
+                  Versi saat ini: <strong className="text-[var(--ink-primary)]">v{api?.appVersion || '1.6.0'}</strong>
                 </span>
                 <button
                   type="button"
@@ -1930,7 +2069,7 @@ export default function App() {
                       setCheckingUpdate(false);
                     }
                   }}
-                  className="btn-capsule-primary px-4 py-1.5 text-[12.5px] font-semibold"
+                  className="rounded-full bg-emerald-600 px-4 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-emerald-700 active:scale-95"
                 >
                   {checkingUpdate ? 'Memeriksa GitHub...' : 'Cek Pembaruan'}
                 </button>

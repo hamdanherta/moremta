@@ -11,9 +11,10 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 let mainWindow: BrowserWindow | null = null;
+let savedNormalBounds: Electron.Rectangle | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
 let store: WindowsStore;
@@ -240,6 +241,32 @@ function registerIpc() {
     wssClient.sendChat(text);
     return true;
   });
+
+  ipcMain.handle(
+    'moremta:set-phone-window-mode',
+    (_e, payload: { enabled: boolean; alwaysOnTop?: boolean }) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      if (payload.enabled) {
+        if (!savedNormalBounds) {
+          savedNormalBounds = mainWindow.getBounds();
+        }
+        if (mainWindow.isMaximized()) mainWindow.unmaximize();
+        mainWindow.setMinimumSize(320, 520);
+        mainWindow.setSize(400, 800, true);
+        mainWindow.setAlwaysOnTop(Boolean(payload.alwaysOnTop), 'floating');
+      } else {
+        mainWindow.setAlwaysOnTop(false);
+        mainWindow.setMinimumSize(960, 640);
+        if (savedNormalBounds) {
+          mainWindow.setBounds(savedNormalBounds, true);
+          savedNormalBounds = null;
+        } else {
+          mainWindow.setSize(1320, 840, true);
+        }
+      }
+      return true;
+    },
+  );
 
   ipcMain.handle('moremta:clipboard-send', () => {
     const text = clipboard.readText();

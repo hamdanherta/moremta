@@ -19,6 +19,8 @@ export class H264WebCodecsPlayer {
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly onStats: (stats: PlayerStats) => void;
   private readonly onError: (message: string) => void;
+  private readonly onRequestKeyframe?: () => void;
+  private lastKeyframeReqMs = 0;
 
   private decoder: VideoDecoder | null = null;
   private configuredCodec: string | null = null;
@@ -37,11 +39,13 @@ export class H264WebCodecsPlayer {
     canvas: HTMLCanvasElement,
     onStats: (stats: PlayerStats) => void,
     onError: (message: string) => void,
+    onRequestKeyframe?: () => void,
   ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     this.onStats = onStats;
     this.onError = onError;
+    this.onRequestKeyframe = onRequestKeyframe;
   }
 
   static isSupported(): boolean {
@@ -83,8 +87,16 @@ export class H264WebCodecsPlayer {
       this.waitingForKeyframe = false;
     }
 
-    if (decoder.decodeQueueSize > 1 && !packet.isKeyframe) {
+    if (decoder.decodeQueueSize > 3 && !packet.isKeyframe) {
+      // NEVER drop a P-frame and keep decoding subsequent P-frames (that causes H.264 macroblock smear!).
+      // Instead, wait for a fresh IDR keyframe and request one immediately.
       this.droppedFrames += 1;
+      this.waitingForKeyframe = true;
+      const now = performance.now();
+      if (now - this.lastKeyframeReqMs > 400) {
+        this.lastKeyframeReqMs = now;
+        this.onRequestKeyframe?.();
+      }
       return;
     }
 

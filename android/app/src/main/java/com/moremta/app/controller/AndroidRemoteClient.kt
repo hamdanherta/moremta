@@ -130,6 +130,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     private var fpsFrameCount: Int = 0
     private var fpsWindowStartMs: Long = 0L
     private val isDecodingFrame = AtomicBoolean(false)
+    @Volatile private var isManualDisconnect = false
 
     fun attachSurface(surface: Surface?) {
         renderSurface = surface
@@ -146,6 +147,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         expectedQrFp: String? = null,
     ) {
         disconnect("RECONNECTING")
+        isManualDisconnect = false
         clientNonce = CryptoUtils.generateRandomHex(32)
         serverNonce = ""
         observedCertFp = ""
@@ -229,6 +231,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                 }
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                    if (isManualDisconnect || webSocket !== ws) return
                     _state.update {
                         it.copy(
                             status = ControllerConnStatus.ERROR,
@@ -330,6 +333,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     }
 
     fun disconnect(reason: String = "USER_DISCONNECTED") {
+        isManualDisconnect = true
         // Update UI IMMEDIATELY (0ms delay!) so Close button reacts instantaneously
         if (reason != "RECONNECTING") {
             _state.value = ControllerSessionState(status = ControllerConnStatus.IDLE, statusMessage = "Terputus.")

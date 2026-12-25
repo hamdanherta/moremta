@@ -35,7 +35,14 @@ data class TransferItemState(
 /**
  * Mengelola transfer file dua arah (chunk 64 KB, resume offset, verifikasi SHA-256, batal).
  */
-class FileTransferManager(private val downloadDir: File) {
+class FileTransferManager(initialDownloadDir: File) {
+    @Volatile
+    private var downloadDir: File = initialDownloadDir
+
+    fun updateDownloadDir(newDir: File) {
+        newDir.mkdirs()
+        downloadDir = newDir
+    }
     private data class IncomingSession(
         val offer: FileOfferPayload,
         val tempFile: File,

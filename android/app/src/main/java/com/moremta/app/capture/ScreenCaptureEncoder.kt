@@ -35,10 +35,10 @@ data class VideoPresetSpec(
 )
 
 object VideoPresets {
-    // Ultra / High-Refresh (mengikuti refresh rate layar HP hingga 120–240 Hz pada satu jaringan lokal)
-    val DEFAULT = VideoPresetSpec("default", 1080, 120, 8_000_000, 4_000_000, 12_000_000)
-    val BALANCED = VideoPresetSpec("balanced", 720, 60, 3_500_000, 1_800_000, 6_000_000)
-    val DATA_SAVER = VideoPresetSpec("data_saver", 540, 24, 1_100_000, 700_000, 1_600_000)
+    // Profil stabil anti-glitch & anti-delay: 60 FPS mulus untuk LAN, 30 FPS Seimbang, 15 FPS Hemat
+    val DEFAULT = VideoPresetSpec("default", 720, 60, 4_500_000, 2_000_000, 7_000_000)
+    val BALANCED = VideoPresetSpec("balanced", 720, 30, 2_500_000, 1_200_000, 4_000_000)
+    val DATA_SAVER = VideoPresetSpec("data_saver", 540, 15, 1_000_000, 600_000, 1_500_000)
 
     fun fromName(name: String): VideoPresetSpec = when (name) {
         "default" -> DEFAULT
@@ -253,8 +253,8 @@ class ScreenCaptureEncoder(
             setInteger(MediaFormat.KEY_FRAME_RATE, videoConfig.fps)
             setInteger(MediaFormat.KEY_OPERATING_RATE, videoConfig.fps)
             setInteger(MediaFormat.KEY_PRIORITY, 0) // Realtime priority
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 33_000L)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // IDR tiap 1 detik agar bebas glitch/smear
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }

@@ -597,6 +597,7 @@ private fun MoremtaMainApp(
                     )
 
                     1 -> ControllerMonochromeScreen(
+                        myDeviceId9 = appState.deviceId9,
                         controllerState = controllerState,
                         discoveredDevices = discoveredDevices,
                         isEn = isEn,
@@ -1073,6 +1074,7 @@ private fun SquircleIcon(icon: ImageVector) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ControllerMonochromeScreen(
+    myDeviceId9: String,
     controllerState: ControllerSessionState,
     discoveredDevices: List<DiscoveredDevice>,
     isEn: Boolean,
@@ -1797,6 +1799,14 @@ private fun ControllerMonochromeScreen(
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
                         val digits = CryptoUtils.normalizeDeviceId9(targetIdDraft)
+                        if (digits == myDeviceId9) {
+                            Toast.makeText(
+                                ctx,
+                                if (isEn) "That is this phone's own ID. Enter another device's ID." else "ID ini milik HP Anda sendiri. Masukkan ID 9 digit perangkat lain.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@Button
+                        }
                         val match = discoveredDevices.firstOrNull { it.id == digits }
                         if (match != null) {
                             onConnect(match.ip, match.port, "id", match.id, null)
@@ -1999,6 +2009,7 @@ private fun SettingsMonochromeScreen(
     val scope = rememberCoroutineScope()
     val s = appState.settings
     var nameDraft by remember(s.deviceName) { mutableStateOf(s.deviceName) }
+    var folderDraft by remember(s.downloadSubfolder) { mutableStateOf(s.downloadSubfolder) }
     var newPassword by remember { mutableStateOf("") }
     var hasPwd by remember { mutableStateOf(passwordStore.hasPassword()) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -2101,37 +2112,70 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 3. Profil Kelancaran, Video & Jaringan
-        SettingsGroupCard(if (isEn) "3. Smoothness & Network" else "3. Kelancaran & Jaringan") {
+        // 3. Kualitas, Kelancaran & Folder File (1 pengaturan tunggal, rapi tanpa tombol teknis yang tidak perlu)
+        SettingsGroupCard(if (isEn) "3. Quality, Smoothness & Files" else "3. Kualitas, Kelancaran & File") {
             Text(
-                if (isEn) "Smoothness Profile (Local LAN vs Cross-Network)" else "Profil Kelancaran (Satu Jaringan vs Beda Jaringan)",
+                if (isEn) "Single setting for image quality, speed & smoothness" else "Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran",
                 fontSize = 12.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 listOf(
-                    "lan_smooth" to (if (isEn) "LAN Smooth" else "Lokal Lancar"),
+                    "lan_smooth" to (if (isEn) "Smooth" else "Lancar"),
                     "balanced" to (if (isEn) "Balanced" else "Seimbang"),
-                    "cross_network" to (if (isEn) "Cross-Net" else "Beda Jaringan"),
+                    "cross_network" to (if (isEn) "Saver" else "Hemat"),
                 ).forEach { (code, label) ->
-                    PillChoice(label = label, selected = s.networkProfile == code) {
-                        onUpdateSettings { it.copy(networkProfile = code) }
+                    PillChoice(
+                        label = label,
+                        selected = s.networkProfile == code,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        val mappedPreset = when (code) {
+                            "lan_smooth" -> "default"
+                            "cross_network" -> "data_saver"
+                            else -> "balanced"
+                        }
+                        onUpdateSettings { it.copy(networkProfile = code, videoPreset = mappedPreset) }
                     }
                 }
             }
-            SettingSwitchRow("mDNS Discovery", s.enableMdns) { v -> onUpdateSettings { it.copy(enableMdns = v) } }
-            SettingSwitchRow("UDP Fallback (47801)", s.enableUdpFallback) { v -> onUpdateSettings { it.copy(enableUdpFallback = v) } }
-            SettingSwitchRow(if (isEn) "Auto-accept trusted files" else "Terima otomatis file tepercaya", s.autoAcceptTrustedFiles) { v ->
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            OutlinedTextField(
+                value = folderDraft,
+                onValueChange = { folderDraft = it },
+                label = { Text(if (isEn) "Received Files Folder (Download/...)" else "Folder File Masuk (Download/...)") },
+                placeholder = { Text("Moremta") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                shape = RoundedCornerShape(999.dp),
+                onClick = {
+                    val clean = folderDraft.trim().ifBlank { "Moremta" }
+                    folderDraft = clean
+                    onUpdateSettings { it.copy(downloadSubfolder = clean) }
+                    HostSessionManager.updateDownloadFolder(context, clean)
+                    Toast.makeText(context, "Folder simpan: Download/$clean", Toast.LENGTH_SHORT).show()
+                },
+            ) { Text(if (isEn) "Save Folder" else "Simpan Folder") }
+            SettingSwitchRow(if (isEn) "Auto-accept trusted files" else "Terima otomatis file masuk", s.autoAcceptTrustedFiles) { v ->
                 onUpdateSettings { it.copy(autoAcceptTrustedFiles = v) }
             }
         }
 
-        // 4. Pembaruan Aplikasi (GitHub Release)
+        // 4. Pembaruan Aplikasi (GitHub Release) — Tombol khusus warna Hijau
         SettingsGroupCard(if (isEn) "4. App Updates (GitHub)" else "4. Pembaruan Aplikasi (GitHub)") {
             Text("Versi saat ini: v${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(
                 enabled = !checkingUpdate,
                 shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF059669),
+                    contentColor = Color.White,
+                ),
                 onClick = {
                     checkingUpdate = true
                     scope.launch {
@@ -2208,19 +2252,30 @@ private fun SettingsGroupCard(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun PillChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun PillChoice(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick),
+        modifier = modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick),
     ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

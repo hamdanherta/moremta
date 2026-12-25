@@ -97,8 +97,7 @@ object HostSessionManager {
                 val tlsIdentity = TlsCertificateManager.getOrCreateIdentity(ctx.filesDir, settings.deviceName)
                 certFingerprint = tlsIdentity.fingerprintSha256Hex
 
-                val downloadsBase = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(ctx.filesDir, "downloads")
-                val downloadDir = File(downloadsBase, settings.downloadSubfolder.ifBlank { "Moremta" })
+                val downloadDir = resolveDownloadDir(ctx, settings.downloadSubfolder)
                 val transferMgr = FileTransferManager(downloadDir)
                 fileTransferManager = transferMgr
 
@@ -427,11 +426,10 @@ object HostSessionManager {
 
     private fun startEncoder(ctx: Context, projection: MediaProjection, preset: String, targetFps: Int?) {
         val (screenW, screenH, densityDpi) = getDisplayMetricsInfo(ctx)
-        val nativeHz = getDisplayRefreshRateHz(ctx)
         val effectiveFps = targetFps ?: when (preset) {
-            "default" -> nativeHz.coerceIn(60, 240)
-            "balanced" -> minOf(nativeHz, 60).coerceAtLeast(30)
-            else -> 24
+            "default" -> 60
+            "balanced" -> 30
+            else -> 15
         }
         val captureEncoder = ScreenCaptureEncoder(
             mediaProjection = projection,
@@ -489,6 +487,25 @@ object HostSessionManager {
                 delay(1100L)
             }
         }
+    }
+
+    fun updateDownloadFolder(context: Context, subfolder: String) {
+        fileTransferManager?.updateDownloadDir(resolveDownloadDir(context.applicationContext, subfolder))
+    }
+
+    private fun resolveDownloadDir(ctx: Context, subfolder: String): File {
+        val clean = subfolder.trim().replace(Regex("[<>:\"|?*]+"), "").ifBlank { "Moremta" }
+        val publicDownloads = runCatching {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        }.getOrNull()
+        if (publicDownloads != null) {
+            val candidate = File(publicDownloads, clean)
+            if (candidate.exists() || candidate.mkdirs()) {
+                return candidate
+            }
+        }
+        val appDownloads = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(ctx.filesDir, "downloads")
+        return File(appDownloads, clean).apply { mkdirs() }
     }
 
     fun applyNetworkProfile(profile: String, fallbackPreset: String) {
