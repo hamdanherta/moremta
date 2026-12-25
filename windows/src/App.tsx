@@ -93,7 +93,13 @@ interface AppSettings {
   minimizeToTray: boolean;
   requireSasFirstPair: boolean;
   viewOnlyDefault: boolean;
+  hostEnabled: boolean;
+  hostRequireAcceptReject: boolean;
+  hostPasswordEnabled: boolean;
+  hostPasswordAutoApprove: boolean;
+  hostViewOnly: boolean;
   videoPreset: 'default' | 'balanced' | 'data_saver';
+  networkProfile: 'lan_smooth' | 'balanced' | 'cross_network';
   showPerformanceMetrics: boolean;
   enableKeyboardShortcuts: boolean;
   scrollSensitivity: number;
@@ -104,6 +110,36 @@ interface AppSettings {
   autoReconnect: boolean;
   downloadDir: string;
   autoAcceptFilesFromTrusted: boolean;
+}
+
+interface HostServerStatus {
+  running: boolean;
+  port: number;
+  certFingerprint: string;
+  connectedClientName: string | null;
+  connectedClientIp: string | null;
+  pendingAuth: {
+    clientId: string;
+    clientName: string;
+    clientIp: string;
+    platform: string;
+    sasCode: string;
+    requireSas: boolean;
+  } | null;
+}
+
+interface GitHubUpdateResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  htmlUrl: string;
+  downloadUrl: string | null;
+  assetName: string | null;
+  assetSize: number;
+  error?: string;
 }
 
 interface PersistedState {
@@ -139,12 +175,19 @@ interface MoremtaDesktopApi {
   getState: () => Promise<{
     persisted: PersistedState;
     session: SessionSnapshot;
+    hostStatus: HostServerStatus;
     localIp: string;
     hostname: string;
     appVersion: string;
   }>;
   updateSettings: (partial: Partial<AppSettings>) => Promise<PersistedState>;
   regenerateId: () => Promise<PersistedState>;
+  setHostPassword: (password: string) => Promise<{ ok: boolean; persisted?: PersistedState; error?: string }>;
+  clearHostPassword: () => Promise<{ ok: boolean; persisted?: PersistedState }>;
+  hostRespondAuth: (accept: boolean) => Promise<boolean>;
+  hostDisconnectClient: () => Promise<boolean>;
+  checkUpdate: () => Promise<GitHubUpdateResult>;
+  downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   revokeHost: (hostUuid: string) => Promise<PersistedState>;
   clearHistory: () => Promise<PersistedState>;
   scanLan: () => Promise<boolean>;
@@ -186,6 +229,8 @@ interface MoremtaDesktopApi {
   onDiscoveryUpdate: (cb: (devices: DiscoveredDevice[]) => void) => () => void;
   onVideoPacket: (cb: (bytes: Uint8Array) => void) => () => void;
   onClipboardReceived: (cb: (text: string) => void) => () => void;
+  onHostStatusUpdate: (cb: (status: HostServerStatus) => void) => () => void;
+  onUpdateDownloadProgress: (cb: (progress: { percent: number; downloadedBytes: number; totalBytes: number }) => void) => () => void;
 }
 
 declare global {
@@ -214,6 +259,18 @@ export default function App() {
 
   const [tab, setTab] = useState<NavTab>('remote');
   const [persisted, setPersisted] = useState<PersistedState | null>(null);
+  const [hostStatus, setHostStatus] = useState<HostServerStatus>({
+    running: false,
+    port: DEFAULT_PORT,
+    certFingerprint: '',
+    connectedClientName: null,
+    connectedClientIp: null,
+    pendingAuth: null,
+  });
+  const [hostPasswordDraft, setHostPasswordDraft] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
+  const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
   const [localIp, setLocalIp] = useState('127.0.0.1');
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
   const [session, setSession] = useState<SessionSnapshot>({
@@ -299,6 +356,7 @@ export default function App() {
     api.getState().then((res) => {
       setPersisted(res.persisted);
       setSession(res.session);
+      if (res.hostStatus) setHostStatus(res.hostStatus);
       setLocalIp(res.localIp);
       setManualPort(String(res.persisted.settings.defaultPort));
     });
@@ -309,6 +367,8 @@ export default function App() {
         playerRef.current?.reset();
       }
     });
+    const offHost = api.onHostStatusUpdate((hs) => setHostStatus(hs));
+    const offUpd = api.onUpdateDownloadProgress((p) => setUpdateDownloadPct(p.percent));
     const offDiscovery = api.onDiscoveryUpdate((list) => setDevices(list));
     const offVideo = api.onVideoPacket((bytes) => {
       let decoded;
@@ -332,6 +392,8 @@ export default function App() {
 
     return () => {
       offSession();
+      offHost();
+      offUpd();
       offDiscovery();
       offVideo();
       offClip();
@@ -1359,41 +1421,128 @@ export default function App() {
                   <span>{isEn ? 'Minimize to System Tray' : 'Perkecil ke System Tray saat ditutup'}</span>
                 </label>
               </div>
+              <div className="flex items-center justify-between border-t border-[var(--border-row)] pt-3">
+                <div>
+                  <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'This PC 9-Digit ID' : 'ID 9 Digit PC Ini'}
+                  </div>
+                  <div className="tabular-nums font-mono text-[12.5px] text-[var(--ink-muted)]">
+                    {formatId9(persisted.deviceId9)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = await api?.regenerateId();
+                    if (next) {
+                      setPersisted(next);
+                      showToast(`ID PC diganti ke ${formatId9(next.deviceId9)}`);
+                    }
+                  }}
+                  className="btn-capsule-outline px-4 py-1.5 text-[12.5px] font-semibold"
+                >
+                  {isEn ? 'Change ID' : 'Ganti ID'}
+                </button>
+              </div>
             </section>
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">2. {isEn ? 'Security' : 'Keamanan'}</h3>
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">2. {isEn ? 'Security & Host Access' : 'Keamanan & Akses Host PC'}</h3>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
-                    checked={persisted.settings.requireSasFirstPair}
-                    onChange={(e) => updateSetting({ requireSasFirstPair: e.target.checked })}
+                    checked={persisted.settings.hostEnabled}
+                    onChange={(e) => updateSetting({ hostEnabled: e.target.checked })}
                   />
-                  <span>Verifikasi SAS 6 digit saat pairing pertama</span>
+                  <span>Izinkan PC ini dikontrol perangkat lain via ID</span>
                 </label>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
-                    checked={persisted.settings.viewOnlyDefault}
-                    onChange={(e) => updateSetting({ viewOnlyDefault: e.target.checked })}
+                    checked={persisted.settings.hostPasswordAutoApprove}
+                    onChange={(e) => updateSetting({ hostPasswordAutoApprove: e.target.checked })}
                   />
-                  <span>Mulai sesi dalam Mode Lihat Saja</span>
+                  <span>Password benar langsung masuk (tanpa Terima/Tolak)</span>
                 </label>
+                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={persisted.settings.hostViewOnly}
+                    onChange={(e) => updateSetting({ hostViewOnly: e.target.checked })}
+                  />
+                  <span>Mode Lihat Saja saat PC ini dikontrol</span>
+                </label>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="password"
+                    value={hostPasswordDraft}
+                    onChange={(e) => setHostPasswordDraft(e.target.value)}
+                    placeholder="Password Host PC (min 8 karakter)"
+                    className="flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[12.5px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={hostPasswordDraft.length < 8}
+                    onClick={async () => {
+                      const r = await api?.setHostPassword(hostPasswordDraft);
+                      if (r?.ok && r.persisted) {
+                        setPersisted(r.persisted);
+                        setHostPasswordDraft('');
+                        showToast('Password Host PC tersimpan.');
+                      } else {
+                        showToast(r?.error || 'Gagal menyimpan password.');
+                      }
+                    }}
+                    className="btn-capsule-primary px-3.5 py-1.5 text-[12px] font-semibold"
+                  >
+                    Simpan
+                  </button>
+                  {persisted.settings.hostPasswordEnabled && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const r = await api?.clearHostPassword();
+                        if (r?.persisted) {
+                          setPersisted(r.persisted);
+                          showToast('Password Host PC dihapus.');
+                        }
+                      }}
+                      className="btn-capsule-outline px-3 py-1.5 text-[12px] text-[var(--danger)]"
+                    >
+                      Hapus
+                    </button>
+                  )}
+                </div>
               </section>
 
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'Video & Input' : 'Video & Input'}</h3>
-                <select
-                  aria-label="Preset video default"
-                  value={persisted.settings.videoPreset}
-                  onChange={(e) => updateSetting({ videoPreset: e.target.value as 'default' | 'balanced' | 'data_saver' })}
-                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px]"
-                >
-                  <option value="default">1080p (Bawaan)</option>
-                  <option value="balanced">720p (Seimbang)</option>
-                  <option value="data_saver">540p (Hemat Data)</option>
-                </select>
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'Smoothness & Video' : 'Kelancaran & Video'}</h3>
+                <div>
+                  <label htmlFor="smooth-profile" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                    Profil Kelancaran (Satu Jaringan vs Beda Jaringan)
+                  </label>
+                  <select
+                    id="smooth-profile"
+                    value={persisted.settings.networkProfile}
+                    onChange={(e) =>
+                      updateSetting({
+                        networkProfile: e.target.value as 'lan_smooth' | 'balanced' | 'cross_network',
+                        videoPreset:
+                          e.target.value === 'lan_smooth'
+                            ? 'default'
+                            : e.target.value === 'cross_network'
+                              ? 'data_saver'
+                              : 'balanced',
+                      })
+                    }
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px]"
+                  >
+                    <option value="lan_smooth">Satu Jaringan Lokal (Lancar / Ultra)</option>
+                    <option value="balanced">Seimbang (720p)</option>
+                    <option value="cross_network">Beda Jaringan / Hemat Bandwidth (540p)</option>
+                  </select>
+                </div>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
@@ -1444,7 +1593,75 @@ export default function App() {
 
             <section className="workspace-panel space-y-3 p-5">
               <h3 className="text-[15px] font-semibold text-[var(--accent)]">
-                6. {isEn ? 'Diagnostics & Windows Firewall' : 'Diagnosa & Wizard Firewall'}
+                6. {isEn ? 'App Updates (GitHub Release)' : 'Pembaruan Aplikasi (GitHub Release)'}
+              </h3>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-[13px] text-[var(--ink-secondary)]">
+                  Versi saat ini: <strong className="text-[var(--ink-primary)]">v{api?.appVersion || '1.1.0'}</strong>
+                </span>
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={async () => {
+                    setCheckingUpdate(true);
+                    setUpdateDownloadPct(null);
+                    try {
+                      const res = await api?.checkUpdate();
+                      if (res) setUpdateResult(res);
+                    } finally {
+                      setCheckingUpdate(false);
+                    }
+                  }}
+                  className="btn-capsule-primary px-4 py-1.5 text-[12.5px] font-semibold"
+                >
+                  {checkingUpdate ? 'Memeriksa GitHub...' : 'Cek Pembaruan'}
+                </button>
+              </div>
+              {updateResult && (
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5 text-[13px]">
+                  {!updateResult.ok ? (
+                    <span className="text-[var(--danger)]">{updateResult.error}</span>
+                  ) : updateResult.hasUpdate && updateResult.downloadUrl ? (
+                    <div className="space-y-2">
+                      <div className="font-semibold text-[var(--ink-primary)]">
+                        Tersedia versi baru: v{updateResult.latestVersion} ({updateResult.releaseName})
+                      </div>
+                      {updateResult.releaseNotes && (
+                        <p className="text-[12px] text-[var(--ink-secondary)]">{updateResult.releaseNotes}</p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setUpdateDownloadPct(0);
+                          const dl = await api?.downloadUpdate(
+                            updateResult.downloadUrl!,
+                            updateResult.assetName || 'Moremta.exe',
+                          );
+                          if (dl?.ok) showToast(`Pembaruan selesai diunduh: ${dl.filePath}`);
+                          else showToast(dl?.error || 'Gagal mengunduh pembaruan.');
+                        }}
+                        className="btn-capsule-primary px-4 py-1.5 text-[12.5px] font-semibold"
+                      >
+                        Unduh Pembaruan ({updateResult.assetName || 'Moremta.exe'})
+                      </button>
+                      {updateDownloadPct !== null && (
+                        <div className="tabular-nums text-[12px] text-[var(--accent)]">
+                          Mengunduh: {updateDownloadPct}%
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="font-medium text-[var(--success)]">
+                      Aplikasi sudah versi terbaru (v{updateResult.latestVersion}).
+                    </span>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <section className="workspace-panel space-y-3 p-5">
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">
+                7. {isEn ? 'Diagnostics & Windows Firewall' : 'Diagnosa & Wizard Firewall'}
               </h3>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1713,6 +1930,45 @@ export default function App() {
                 className="rounded-full bg-[var(--danger)] px-4 py-2 text-[13px] font-semibold text-white"
               >
                 {isEn ? 'Revoke Old Trust' : 'Cabut Kepercayaan Lama'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: INCOMING HOST CONNECTION TO THIS WINDOWS PC */}
+      {hostStatus.pendingAuth && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/45 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
+            <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">
+              {isEn ? 'Incoming Remote Control Request' : 'Permintaan Kontrol Masuk ke PC Ini'}
+            </h2>
+            <p className="text-[13.5px] text-[var(--ink-secondary)]">
+              <strong>{hostStatus.pendingAuth.clientName}</strong> ({hostStatus.pendingAuth.platform} •{' '}
+              {hostStatus.pendingAuth.clientIp}) ingin mengontrol layar PC ini.
+            </p>
+            {hostStatus.pendingAuth.requireSas && (
+              <div className="rounded-2xl bg-[var(--bg-canvas)] p-4 text-center">
+                <p className="text-[12px] text-[var(--ink-muted)]">Pastikan kode SAS 6 digit cocok:</p>
+                <div className="tabular-nums mt-1 font-mono text-[28px] font-bold tracking-widest text-[var(--accent)]">
+                  {hostStatus.pendingAuth.sasCode}
+                </div>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => api?.hostRespondAuth(false)}
+                className="btn-capsule-outline px-4 py-2 text-[13px]"
+              >
+                {isEn ? 'Decline' : 'Tolak'}
+              </button>
+              <button
+                type="button"
+                onClick={() => api?.hostRespondAuth(true)}
+                className="btn-capsule-primary px-5 py-2 text-[13px] font-semibold"
+              >
+                {isEn ? 'Accept' : 'Terima'}
               </button>
             </div>
           </div>

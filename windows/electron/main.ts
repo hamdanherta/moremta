@@ -7,7 +7,11 @@ import path from 'node:path';
 import { parseQrUri } from './crypto';
 import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
 import { WindowsStore } from './store';
+import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
+import { WindowsWssHost } from './wssHost';
+
+const APP_VERSION = '1.1.0';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -15,6 +19,7 @@ let isQuitting = false;
 let store: WindowsStore;
 let discovery: WindowsLanDiscovery;
 let wssClient: MoremtaWssClient;
+let wssHost: WindowsWssHost;
 
 function createTrayIcon(): Electron.NativeImage {
   // 16x16 crisp blue square PNG (solid brand icon for system tray)
@@ -93,17 +98,64 @@ function registerIpc() {
   ipcMain.handle('moremta:get-state', () => ({
     persisted: store.getState(),
     session: wssClient.getSnapshot(),
+    hostStatus: wssHost.getStatus(),
     localIp: getPrimaryLocalIpv4(),
     hostname: os.hostname(),
-    appVersion: '1.0.0',
+    appVersion: APP_VERSION,
   }));
 
   ipcMain.handle('moremta:update-settings', (_e, partial) => {
     const next = store.updateSettings(partial);
+    syncHostAdvertisement();
     return next;
   });
 
-  ipcMain.handle('moremta:regenerate-id', () => store.regenerateDeviceId9());
+  ipcMain.handle('moremta:regenerate-id', () => {
+    const next = store.regenerateDeviceId9();
+    syncHostAdvertisement();
+    return next;
+  });
+
+  ipcMain.handle('moremta:set-host-password', (_e, password: string) => {
+    try {
+      const next = store.setHostPassword(password);
+      return { ok: true, persisted: next };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Gagal menyimpan password' };
+    }
+  });
+
+  ipcMain.handle('moremta:clear-host-password', () => {
+    const next = store.clearHostPassword();
+    return { ok: true, persisted: next };
+  });
+
+  ipcMain.handle('moremta:host-respond-auth', (_e, accept: boolean) => {
+    wssHost.respondPendingAuth(accept);
+    return true;
+  });
+
+  ipcMain.handle('moremta:host-disconnect-client', () => {
+    wssHost.disconnectActiveClient();
+    return true;
+  });
+
+  ipcMain.handle('moremta:check-update', async () => {
+    return await checkGitHubRelease(APP_VERSION);
+  });
+
+  ipcMain.handle('moremta:download-update', async (_e, payload: { url: string; fileName: string }) => {
+    try {
+      const dir = store.getState().settings.downloadDir;
+      const savedPath = await downloadReleaseAsset(payload.url, dir, payload.fileName, (percent, downloadedBytes, totalBytes) => {
+        mainWindow?.webContents.send('moremta:update-download-progress', { percent, downloadedBytes, totalBytes });
+      });
+      shell.showItemInFolder(savedPath);
+      return { ok: true, filePath: savedPath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Gagal mengunduh pembaruan.' };
+    }
+  });
   ipcMain.handle('moremta:revoke-host', (_e, hostUuid: string) => store.revokeTrustedHost(hostUuid));
   ipcMain.handle('moremta:clear-history', () => store.clearHistory());
   ipcMain.handle('moremta:scan-lan', () => {
@@ -283,6 +335,23 @@ function registerIpc() {
   });
 }
 
+function syncHostAdvertisement() {
+  if (!discovery || !store || !wssHost) return;
+  const st = store.getState();
+  if (!st.settings.hostEnabled) {
+    discovery.setHostAdvertisement(null);
+    return;
+  }
+  discovery.setHostAdvertisement({
+    id: st.deviceId9,
+    name: st.settings.deviceName,
+    port: st.settings.defaultPort,
+    fpHint: wssHost.getCertFingerprint(),
+    busy: wssHost.isBusy(),
+    ipConnectEnabled: true,
+  });
+}
+
 app.whenReady().then(() => {
   store = new WindowsStore(app.getPath('userData'));
   wssClient = new MoremtaWssClient(
@@ -292,6 +361,22 @@ app.whenReady().then(() => {
     },
     (packet) => {
       mainWindow?.webContents.send('moremta:video-packet', packet);
+    },
+    (text) => {
+      clipboard.writeText(text);
+      mainWindow?.webContents.send('moremta:clipboard-received', text);
+    },
+  );
+  wssHost = new WindowsWssHost(
+    app.getPath('userData'),
+    store,
+    (hostStatus) => {
+      mainWindow?.webContents.send('moremta:host-status-update', hostStatus);
+      syncHostAdvertisement();
+      if (hostStatus.pendingAuth && mainWindow) {
+        mainWindow.show();
+        mainWindow.focus();
+      }
     },
     (text) => {
       clipboard.writeText(text);
@@ -309,6 +394,8 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow();
   setupTray();
+  wssHost.start();
+  syncHostAdvertisement();
   discovery.start();
 
   app.on('activate', () => {
@@ -324,6 +411,7 @@ app.on('before-quit', () => {
   isQuitting = true;
   discovery?.stop();
   wssClient?.disconnect();
+  wssHost?.stop();
 });
 
 app.on('window-all-closed', () => {

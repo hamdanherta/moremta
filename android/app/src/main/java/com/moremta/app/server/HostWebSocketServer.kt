@@ -468,7 +468,30 @@ class HostWebSocketServer(
                     )
                     if (ok) {
                         rateLimiter.recordSuccess(hello.clientId, remoteIp)
-                        authOk = true
+                        // Jika passwordAutoApprove aktif, langsung masuk tanpa popup Terima/Tolak!
+                        if (store.state.value.settings.passwordAutoApprove) {
+                            authOk = true
+                        } else {
+                            val deferred = CompletableDeferred<Boolean>()
+                            callbacks.onPendingAuthRequest(
+                                PendingAuthPrompt(
+                                    clientId = hello.clientId,
+                                    clientName = hello.clientName.ifBlank { "Controller" },
+                                    clientIp = remoteIp,
+                                    platform = hello.platform,
+                                    sasCode = st.sasCode,
+                                    requireSas = !st.isTrustedClient,
+                                    timeoutSeconds = ProtocolConstants.ACCEPT_TIMEOUT_SECONDS,
+                                    decision = deferred,
+                                ),
+                            )
+                            val decision = withTimeoutOrNull(ProtocolConstants.ACCEPT_TIMEOUT_SECONDS * 1000L) {
+                                deferred.await()
+                            }
+                            callbacks.onAuthPromptDismissed()
+                            authOk = decision == true
+                            if (!authOk) rejectReason = if (decision == null) "TIMEOUT" else "USER_REJECTED"
+                        }
                     } else {
                         val lockedSec = rateLimiter.recordFailure(hello.clientId, remoteIp)
                         rejectReason = if (lockedSec > 0) "RATE_LIMITED" else "INVALID_PASSWORD"

@@ -32,6 +32,7 @@ import java.io.File
 data class HostRuntimeUiState(
     val isStandbyOnline: Boolean = false,
     val isRunning: Boolean = false,
+    val needsAutoScreenCapture: Boolean = false,
     val localIp: String = "",
     val port: Int = ProtocolConstants.DEFAULT_PORT,
     val certFingerprint: String = "",

@@ -1,0 +1,507 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+import path from 'node:path';
+import { desktopCapturer, screen } from 'electron';
+import selfsigned from 'selfsigned';
+import WebSocket, { WebSocketServer } from 'ws';
+import { computeSasCode, formatSasCode, generateRandomHex, sha256Hex } from './crypto';
+import { NetworkSmoothProfile, WindowsStore } from './store';
+import { WindowsInputInjector } from './windowsInput';
+import {
+  BINARY_TYPE_VIDEO,
+  createEnvelope,
+  FLAG_EMERGENCY_JPEG,
+  FLAG_KEYFRAME,
+  isProtocolVersionCompatible,
+  VIDEO_HEADER_SIZE,
+  WS_CONTROL_PATH,
+} from '../src/protocol/protocol';
+
+export interface IncomingHostAuthPrompt {
+  clientId: string;
+  clientName: string;
+  clientIp: string;
+  platform: string;
+  sasCode: string;
+  requireSas: boolean;
+}
+
+export interface HostServerStatus {
+  running: boolean;
+  port: number;
+  certFingerprint: string;
+  connectedClientName: string | null;
+  connectedClientIp: string | null;
+  pendingAuth: IncomingHostAuthPrompt | null;
+}
+
+interface PendingDecision {
+  resolve: (accepted: boolean) => void;
+  timer: NodeJS.Timeout;
+}
+
+/**
+ * Server WSS Host di Windows:
+ * Mengizinkan HP Android atau PC Windows lain mengontrol desktop Windows ini lewat ID 9 digit!
+ * - Enkripsi TLS self-signed (sertifikat X.509 persisten di userData)
+ * - Autentikasi: Password PBKDF2+HMAC (otomatis masuk tanpa Terima/Tolak bila cocok) ATAU Terima/Tolak
+ * - Streaming layar desktop via Electron desktopCapturer (JPEG frame 0x01 + FLAG_EMERGENCY_JPEG)
+ * - Injeksi mouse/keyboard via WindowsInputInjector
+ */
+export class WindowsWssHost {
+  private httpsServer: https.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private activeClient: WebSocket | null = null;
+  private captureTimer: NodeJS.Timeout | null = null;
+  private isCapturingFrame = false;
+  private frameSeq = 0;
+  private certFp = '';
+  private pendingDecision: PendingDecision | null = null;
+  private readonly inputInjector = new WindowsInputInjector();
+  private status: HostServerStatus = {
+    running: false,
+    port: 47800,
+    certFingerprint: '',
+    connectedClientName: null,
+    connectedClientIp: null,
+    pendingAuth: null,
+  };
+
+  constructor(
+    private readonly userDataDir: string,
+    private readonly store: WindowsStore,
+    private readonly onStatusChange: (status: HostServerStatus) => void,
+    private readonly onClipboardFromRemote: (text: string) => void,
+  ) {}
+
+  getStatus(): HostServerStatus {
+    return this.status;
+  }
+
+  getCertFingerprint(): string {
+    return this.certFp;
+  }
+
+  isBusy(): boolean {
+    return this.activeClient !== null;
+  }
+
+  async start() {
+    if (this.httpsServer) return;
+    const settings = this.store.getState().settings;
+    if (!settings.hostEnabled) return;
+
+    const { keyPem, certPem, fpHex } = await this.loadOrCreateTlsCert();
+    this.certFp = fpHex;
+
+    const httpsSrv = https.createServer({ key: keyPem, cert: certPem });
+    const wss = new WebSocketServer({ server: httpsSrv });
+
+    wss.on('connection', (ws, req) => {
+      const urlPath = (req.url || '').split('?')[0];
+      if (urlPath !== WS_CONTROL_PATH) {
+        ws.close(1000, 'Control path only');
+        return;
+      }
+      this.handleControlConnection(ws, req.socket.remoteAddress || 'unknown');
+    });
+
+    const port = settings.defaultPort || 47800;
+    httpsSrv.on('error', (err) => {
+      this.store.appendLog(`Windows Host WSS error: ${err.message}`);
+    });
+    httpsSrv.listen(port, '0.0.0.0', () => {
+      this.store.appendLog(`Windows Host WSS aktif di port ${port} (fp=${fpHex.slice(0, 16)}...)`);
+      this.updateStatus({
+        ...this.status,
+        running: true,
+        port,
+        certFingerprint: fpHex,
+      });
+    });
+
+    this.httpsServer = httpsSrv;
+    this.wss = wss;
+  }
+
+  respondPendingAuth(accept: boolean) {
+    if (!this.pendingDecision) return;
+    const dec = this.pendingDecision;
+    this.pendingDecision = null;
+    clearTimeout(dec.timer);
+    this.updateStatus({ ...this.status, pendingAuth: null });
+    dec.resolve(accept);
+  }
+
+  disconnectActiveClient() {
+    if (this.activeClient && this.activeClient.readyState === WebSocket.OPEN) {
+      this.sendJson(this.activeClient, 'disconnect', { reason: 'HOST_DISCONNECTED' });
+      this.activeClient.close(1000, 'Host disconnected');
+    }
+    this.stopCaptureLoop();
+    this.activeClient = null;
+    this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
+  }
+
+  stop() {
+    this.disconnectActiveClient();
+    this.inputInjector.destroy();
+    try {
+      this.wss?.close();
+      this.httpsServer?.close();
+    } catch {
+      // ignore
+    }
+    this.wss = null;
+    this.httpsServer = null;
+    this.updateStatus({ ...this.status, running: false, connectedClientName: null, connectedClientIp: null, pendingAuth: null });
+  }
+
+  private handleControlConnection(ws: WebSocket, remoteIp: string) {
+    const cleanIp = remoteIp.replace(/^::ffff:/, '');
+    if (this.activeClient && this.activeClient.readyState === WebSocket.OPEN) {
+      this.sendJson(ws, 'error', { code: 'ERR_HOST_BUSY', message: 'PC sedang dikontrol perangkat lain.', recoverable: false });
+      ws.close(1013, 'Host busy');
+      return;
+    }
+
+    let authenticated = false;
+    let clientId = '';
+    let clientName = 'Remote';
+    let clientPlatform = 'android';
+    let clientNonce = '';
+    let serverNonce = '';
+    let sasCode = '';
+
+    ws.on('message', async (raw, isBinary) => {
+      if (isBinary) return;
+      let env: { v: number; type: string; id?: string; payload?: Record<string, unknown> };
+      try {
+        env = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (!isProtocolVersionCompatible(env.v)) {
+        this.sendJson(ws, 'error', { code: 'ERR_PROTOCOL_VERSION_MISMATCH', message: 'Versi protokol tidak cocok.', recoverable: false });
+        ws.close(1002, 'Version mismatch');
+        return;
+      }
+
+      const p = env.payload || {};
+      switch (env.type) {
+        case 'hello': {
+          clientId = String(p.clientId || '');
+          clientName = String(p.clientName || 'Remote Controller');
+          clientPlatform = String(p.platform || 'android');
+          clientNonce = String(p.clientNonce || generateRandomHex(32));
+          serverNonce = generateRandomHex(32);
+          sasCode = formatSasCode(computeSasCode(this.certFp, clientNonce, serverNonce));
+
+          const persisted = this.store.getState();
+          const hasPwd = Boolean(persisted.settings.hostPasswordEnabled && persisted.hostPassword);
+          const modes: string[] = [];
+          if (persisted.settings.hostRequireAcceptReject || !hasPwd) modes.push('accept_reject');
+          if (hasPwd) modes.push('password');
+
+          const isTrusted = this.store.isClientTrusted(clientId);
+
+          this.sendJson(
+            ws,
+            'hello_ack',
+            {
+              hostUuid: persisted.clientId,
+              hostId: persisted.deviceId9,
+              hostName: persisted.settings.deviceName,
+              platform: 'windows',
+              appVersion: '1.1.0',
+              serverNonce,
+              certFingerprint: this.certFp,
+              isTrustedClient: isTrusted,
+              requireSasVerification: !isTrusted,
+              viewOnly: persisted.settings.hostViewOnly,
+              supportedAuthModes: modes,
+            },
+            env.id,
+          );
+
+          this.sendJson(ws, 'auth_challenge', {
+            modes,
+            passwordSalt: hasPwd ? persisted.hostPassword!.saltHex : null,
+            pbkdf2Iterations: hasPwd ? persisted.hostPassword!.iterations : 210_000,
+            acceptTimeoutSeconds: 60,
+          });
+          break;
+        }
+
+        case 'auth_request': {
+          const mode = String(p.mode || 'accept_reject');
+          const remember = Boolean(p.rememberDevice);
+          const persisted = this.store.getState();
+          let approved = false;
+          let rejectReason = 'USER_REJECTED';
+
+          if (mode === 'password') {
+            const proof = String(p.passwordProof || '');
+            const valid = this.store.verifyHostPasswordProof(proof, serverNonce, clientNonce, this.certFp);
+            if (!valid) {
+              this.sendJson(ws, 'auth_reject', { reason: 'INVALID_PASSWORD', retryAfterSeconds: 0 }, env.id);
+              return;
+            }
+            // Password benar! Jika hostPasswordAutoApprove aktif, langsung masuk tanpa popup Terima/Tolak!
+            if (persisted.settings.hostPasswordAutoApprove) {
+              approved = true;
+            } else {
+              approved = await this.requestUserApproval({
+                clientId,
+                clientName,
+                clientIp: cleanIp,
+                platform: clientPlatform,
+                sasCode,
+                requireSas: !this.store.isClientTrusted(clientId),
+              });
+            }
+          } else {
+            approved = await this.requestUserApproval({
+              clientId,
+              clientName,
+              clientIp: cleanIp,
+              platform: clientPlatform,
+              sasCode,
+              requireSas: !this.store.isClientTrusted(clientId),
+            });
+          }
+
+          if (!approved) {
+            this.sendJson(ws, 'auth_reject', { reason: rejectReason }, env.id);
+            ws.close(1000, rejectReason);
+            return;
+          }
+
+          authenticated = true;
+          this.activeClient = ws;
+          if (remember && clientId) {
+            this.store.trustClient(clientId, clientName, clientPlatform);
+          }
+
+          const { width, height, fps } = this.getProfileParams(persisted.settings.networkProfile);
+          const fileToken = generateRandomHex(32);
+
+          this.sendJson(
+            ws,
+            'auth_accept',
+            {
+              sessionId: crypto.randomUUID(),
+              fileTransferToken: fileToken,
+              viewOnly: persisted.settings.hostViewOnly,
+              trusted: true,
+              capabilities: {
+                touch: !persisted.settings.hostViewOnly,
+                keyboard: !persisted.settings.hostViewOnly,
+                clipboard: true,
+                fileTransfer: false,
+                emergencyScreenshot: true,
+              },
+            },
+            env.id,
+          );
+
+          this.sendJson(ws, 'video_config', {
+            codec: 'h264',
+            format: 'annexb',
+            width,
+            height,
+            rotation: 0,
+            fps,
+            bitrateBps: 2_500_000,
+            preset: persisted.settings.networkProfile,
+          });
+
+          this.sendJson(ws, 'host_state', {
+            screenLocked: false,
+            captureActive: true,
+            captureMode: 'emergency_screenshot',
+            accessibilityActive: true,
+            viewOnly: persisted.settings.hostViewOnly,
+          });
+
+          this.updateStatus({
+            ...this.status,
+            connectedClientName: clientName,
+            connectedClientIp: cleanIp,
+          });
+
+          this.startCaptureLoop();
+          break;
+        }
+
+        case 'ping': {
+          this.sendJson(ws, 'pong', { seq: Number(p.seq) || 0, echoSentAtMs: Number(p.sentAtMs) || 0 }, env.id);
+          break;
+        }
+
+        case 'input_gesture': {
+          if (!authenticated || this.store.getState().settings.hostViewOnly) return;
+          const g = String(p.gesture || '');
+          const x1 = Number(p.x1) || 0;
+          const y1 = Number(p.y1) || 0;
+          const x2 = Number(p.x2 ?? x1);
+          const y2 = Number(p.y2 ?? y1);
+          if (g === 'tap') this.inputInjector.performTap(x1, y1);
+          else if (g === 'long_press') this.inputInjector.performRightClick(x1, y1);
+          else if (g === 'swipe') this.inputInjector.performDrag(x1, y1, x2, y2);
+          else if (g === 'scroll') this.inputInjector.performScroll(x1, y1, y1 - y2);
+          break;
+        }
+
+        case 'input_key': {
+          if (!authenticated || this.store.getState().settings.hostViewOnly) return;
+          const kind = String(p.kind || '');
+          if (kind === 'text' && typeof p.text === 'string') {
+            this.inputInjector.performText(p.text);
+          } else if ((kind === 'system' || kind === 'key') && typeof p.action === 'string') {
+            this.inputInjector.performSystemAction(p.action);
+          }
+          break;
+        }
+
+        case 'clipboard_sync': {
+          if (!authenticated) return;
+          if (typeof p.text === 'string') {
+            this.onClipboardFromRemote(p.text);
+          }
+          break;
+        }
+
+        case 'disconnect': {
+          ws.close(1000, 'Client disconnected');
+          break;
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (this.activeClient === ws) {
+        this.activeClient = null;
+        this.stopCaptureLoop();
+        this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
+      }
+    });
+  }
+
+  private requestUserApproval(prompt: IncomingHostAuthPrompt): Promise<boolean> {
+    this.respondPendingAuth(false);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingDecision = null;
+        this.updateStatus({ ...this.status, pendingAuth: null });
+        resolve(false);
+      }, 60_000);
+      this.pendingDecision = { resolve, timer };
+      this.updateStatus({ ...this.status, pendingAuth: prompt });
+    });
+  }
+
+  private getProfileParams(profile: NetworkSmoothProfile): { width: number; height: number; fps: number; jpegQuality: number } {
+    const primary = screen.getPrimaryDisplay().size;
+    const aspect = primary.width > 0 && primary.height > 0 ? primary.width / primary.height : 16 / 9;
+    const makeDims = (maxW: number) => {
+      const w = Math.min(maxW, primary.width || maxW);
+      const h = Math.round(w / aspect);
+      return { width: w, height: h };
+    };
+    if (profile === 'lan_smooth') {
+      return { ...makeDims(1280), fps: 16, jpegQuality: 78 };
+    }
+    if (profile === 'cross_network') {
+      return { ...makeDims(800), fps: 8, jpegQuality: 52 };
+    }
+    return { ...makeDims(1024), fps: 12, jpegQuality: 68 };
+  }
+
+  private startCaptureLoop() {
+    this.stopCaptureLoop();
+    const profile = this.store.getState().settings.networkProfile;
+    const { width, height, fps, jpegQuality } = this.getProfileParams(profile);
+    const intervalMs = Math.max(50, Math.round(1000 / fps));
+
+    this.captureTimer = setInterval(async () => {
+      const client = this.activeClient;
+      if (!client || client.readyState !== WebSocket.OPEN) {
+        this.stopCaptureLoop();
+        return;
+      }
+      if (this.isCapturingFrame || client.bufferedAmount > 512 * 1024) return;
+      this.isCapturingFrame = true;
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width, height },
+        });
+        const first = sources[0];
+        if (!first) return;
+        const jpegBuf = first.thumbnail.toJPEG(jpegQuality);
+        if (jpegBuf.length === 0) return;
+
+        const packet = Buffer.allocUnsafe(VIDEO_HEADER_SIZE + jpegBuf.length);
+        packet.writeUInt8(BINARY_TYPE_VIDEO, 0);
+        packet.writeUInt8(FLAG_KEYFRAME | FLAG_EMERGENCY_JPEG, 1);
+        packet.writeUInt32BE(this.frameSeq++, 2);
+        packet.writeBigUInt64BE(BigInt(Date.now()) * 1000n, 6);
+        packet.writeUInt32BE(jpegBuf.length, 14);
+        jpegBuf.copy(packet, VIDEO_HEADER_SIZE);
+
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(packet);
+        }
+      } catch {
+        // ignore transient capture errors
+      } finally {
+        this.isCapturingFrame = false;
+      }
+    }, intervalMs);
+  }
+
+  private stopCaptureLoop() {
+    if (this.captureTimer) {
+      clearInterval(this.captureTimer);
+      this.captureTimer = null;
+    }
+    this.isCapturingFrame = false;
+  }
+
+  private async loadOrCreateTlsCert(): Promise<{ keyPem: string; certPem: string; fpHex: string }> {
+    const keyPath = path.join(this.userDataDir, 'moremta-host.key');
+    const certPath = path.join(this.userDataDir, 'moremta-host.crt');
+    if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+      try {
+        const keyPem = fs.readFileSync(keyPath, 'utf8');
+        const certPem = fs.readFileSync(certPath, 'utf8');
+        const x509 = new crypto.X509Certificate(certPem);
+        return { keyPem, certPem, fpHex: sha256Hex(x509.raw) };
+      } catch {
+        // regenerate below
+      }
+    }
+    const pems = await selfsigned.generate(
+      [{ name: 'commonName', value: this.store.getState().settings.deviceName || 'Moremta Windows Host' }],
+      { keySize: 2048, algorithm: 'sha256' },
+    );
+    fs.mkdirSync(this.userDataDir, { recursive: true });
+    fs.writeFileSync(keyPath, pems.private, 'utf8');
+    fs.writeFileSync(certPath, pems.cert, 'utf8');
+    const x509 = new crypto.X509Certificate(pems.cert);
+    return { keyPem: pems.private, certPem: pems.cert, fpHex: sha256Hex(x509.raw) };
+  }
+
+  private sendJson(ws: WebSocket, type: string, payload: Record<string, unknown>, id?: string) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(createEnvelope(type, payload, id)));
+    }
+  }
+
+  private updateStatus(next: HostServerStatus) {
+    this.status = next;
+    this.onStatusChange(next);
+  }
+}

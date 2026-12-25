@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { generateDeviceId9 } from './crypto';
+import {
+  computeAuthProofHex,
+  derivePasswordVerifier,
+  generateDeviceId9,
+  generateRandomHex,
+} from './crypto';
+
+export type NetworkSmoothProfile = 'lan_smooth' | 'balanced' | 'cross_network';
 
 export interface TrustedHostRecord {
   hostUuid: string;
@@ -31,11 +38,17 @@ export interface WindowsAppSettings {
   language: 'id' | 'en';
   theme: 'light' | 'dark' | 'system';
   minimizeToTray: boolean;
-  // 2. Keamanan
+  // 2. Keamanan (Controller & Host)
   requireSasFirstPair: boolean;
   viewOnlyDefault: boolean;
-  // 3. Tampilan & Video
+  hostEnabled: boolean;
+  hostRequireAcceptReject: boolean;
+  hostPasswordEnabled: boolean;
+  hostPasswordAutoApprove: boolean;
+  hostViewOnly: boolean;
+  // 3. Tampilan & Video / Kelancaran
   videoPreset: 'default' | 'balanced' | 'data_saver';
+  networkProfile: NetworkSmoothProfile;
   showPerformanceMetrics: boolean;
   // 4. Kontrol & Input
   enableKeyboardShortcuts: boolean;
@@ -51,11 +64,19 @@ export interface WindowsAppSettings {
   autoAcceptFilesFromTrusted: boolean;
 }
 
+export interface HostPasswordRecord {
+  saltHex: string;
+  iterations: number;
+  verifierHex: string;
+}
+
 export interface PersistedWindowsState {
   clientId: string;
   deviceId9: string;
   settings: WindowsAppSettings;
+  hostPassword?: HostPasswordRecord | null;
   trustedHosts: TrustedHostRecord[];
+  trustedClients: Array<{ clientId: string; clientName: string; platform: string; trustedAtMs: number }>;
   history: HistoryRecord[];
 }
 
@@ -81,7 +102,13 @@ export class WindowsStore {
         minimizeToTray: true,
         requireSasFirstPair: true,
         viewOnlyDefault: false,
+        hostEnabled: true,
+        hostRequireAcceptReject: true,
+        hostPasswordEnabled: false,
+        hostPasswordAutoApprove: true,
+        hostViewOnly: false,
         videoPreset: 'balanced',
+        networkProfile: 'lan_smooth',
         showPerformanceMetrics: true,
         enableKeyboardShortcuts: true,
         scrollSensitivity: 1.0,
@@ -93,7 +120,9 @@ export class WindowsStore {
         downloadDir: downloads || path.join(userDataDir, 'downloads'),
         autoAcceptFilesFromTrusted: false,
       },
+      hostPassword: null,
       trustedHosts: [],
+      trustedClients: [],
       history: [],
     };
   }
@@ -107,7 +136,9 @@ export class WindowsStore {
           ...defaults,
           ...parsed,
           settings: { ...defaults.settings, ...(parsed.settings || {}) },
+          hostPassword: parsed.hostPassword || null,
           trustedHosts: Array.isArray(parsed.trustedHosts) ? parsed.trustedHosts : [],
+          trustedClients: Array.isArray(parsed.trustedClients) ? parsed.trustedClients : [],
           history: Array.isArray(parsed.history) ? parsed.history : [],
         };
       }
@@ -145,6 +176,77 @@ export class WindowsStore {
     const next = { ...this.state, deviceId9: generateDeviceId9() };
     this.saveState(next);
     this.appendLog(`ID perangkat diperbarui: ${next.deviceId9}`);
+    return next;
+  }
+
+  setHostPassword(password: string): PersistedWindowsState {
+    if (password.length < 8) {
+      throw new Error('Password minimal 8 karakter.');
+    }
+    const saltHex = generateRandomHex(16);
+    const iterations = 210_000;
+    const verifier = derivePasswordVerifier(password, saltHex, iterations);
+    const next: PersistedWindowsState = {
+      ...this.state,
+      hostPassword: {
+        saltHex,
+        iterations,
+        verifierHex: verifier.toString('hex'),
+      },
+      settings: {
+        ...this.state.settings,
+        hostPasswordEnabled: true,
+      },
+    };
+    this.saveState(next);
+    this.appendLog('Password Host Windows disimpan (PBKDF2-HMAC-SHA256).');
+    return next;
+  }
+
+  clearHostPassword(): PersistedWindowsState {
+    const next: PersistedWindowsState = {
+      ...this.state,
+      hostPassword: null,
+      settings: {
+        ...this.state.settings,
+        hostPasswordEnabled: false,
+      },
+    };
+    this.saveState(next);
+    return next;
+  }
+
+  verifyHostPasswordProof(
+    proofHex: string,
+    serverNonceHex: string,
+    clientNonceHex: string,
+    certFingerprintHex: string,
+  ): boolean {
+    const rec = this.state.hostPassword;
+    if (!rec) return false;
+    const expected = computeAuthProofHex(
+      Buffer.from(rec.verifierHex, 'hex'),
+      serverNonceHex,
+      clientNonceHex,
+      certFingerprintHex,
+    );
+    const a = Buffer.from(expected.toLowerCase(), 'utf8');
+    const b = Buffer.from(proofHex.toLowerCase(), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  isClientTrusted(clientId: string): boolean {
+    return this.state.trustedClients.some((c) => c.clientId === clientId);
+  }
+
+  trustClient(clientId: string, clientName: string, platform: string): PersistedWindowsState {
+    const filtered = this.state.trustedClients.filter((c) => c.clientId !== clientId);
+    const next: PersistedWindowsState = {
+      ...this.state,
+      trustedClients: [{ clientId, clientName, platform, trustedAtMs: Date.now() }, ...filtered],
+    };
+    this.saveState(next);
     return next;
   }
 

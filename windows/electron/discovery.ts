@@ -17,16 +17,27 @@ export interface DiscoveredLanDevice {
   lastSeenMs: number;
 }
 
+export interface HostAdvertInfo {
+  id: string;
+  name: string;
+  port: number;
+  fpHint: string;
+  busy: boolean;
+  ipConnectEnabled: boolean;
+}
+
 /**
- * Penemuan perangkat Moremta di jaringan lokal:
+ * Penemuan perangkat Moremta di jaringan lokal (dua arah: Scanner + Host Responder):
  * 1) mDNS (_moremta._tcp.local.)
  * 2) UDP Broadcast fallback pada port 47801 (PROTOCOL.md §3.2 & §3.3)
  */
 export class WindowsLanDiscovery {
   private udpSocket: dgram.Socket | null = null;
+  private udpResponderSocket: dgram.Socket | null = null;
   private mdnsClient: ReturnType<typeof mdns> | null = null;
   private timer: NodeJS.Timeout | null = null;
   private readonly devices = new Map<string, DiscoveredLanDevice>();
+  private hostAd: HostAdvertInfo | null = null;
 
   constructor(
     private readonly senderId: string,
@@ -34,9 +45,14 @@ export class WindowsLanDiscovery {
     private readonly onUpdate: (devices: DiscoveredLanDevice[]) => void,
   ) {}
 
+  setHostAdvertisement(info: HostAdvertInfo | null) {
+    this.hostAd = info;
+  }
+
   start() {
     this.stop();
     this.startUdp();
+    this.startUdpResponder();
     this.startMdns();
     this.timer = setInterval(() => {
       this.sendBroadcast(null);
@@ -96,6 +112,14 @@ export class WindowsLanDiscovery {
       }
       this.udpSocket = null;
     }
+    if (this.udpResponderSocket) {
+      try {
+        this.udpResponderSocket.close();
+      } catch {
+        // ignore
+      }
+      this.udpResponderSocket = null;
+    }
     if (this.mdnsClient) {
       try {
         this.mdnsClient.destroy();
@@ -143,6 +167,44 @@ export class WindowsLanDiscovery {
       this.udpSocket = sock;
     } catch {
       // ignore
+    }
+  }
+
+  private startUdpResponder() {
+    try {
+      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sock.on('error', () => {});
+      sock.on('message', (msg, rinfo) => {
+        const ad = this.hostAd;
+        if (!ad) return;
+        try {
+          const req = JSON.parse(msg.toString('utf8'));
+          if (req?.type !== 'discover_req') return;
+          if (req.senderId === ad.id) return;
+          if (req.targetId && String(req.targetId) !== ad.id) return;
+          const res = JSON.stringify({
+            v: 1,
+            type: 'discover_res',
+            nonce: String(req.nonce || ''),
+            id: ad.id,
+            name: ad.name,
+            platform: 'windows',
+            role: 'both',
+            port: ad.port,
+            fp: ad.fpHint.slice(0, 16),
+            busy: ad.busy,
+            ipConnectEnabled: ad.ipConnectEnabled,
+          });
+          const buf = Buffer.from(res, 'utf8');
+          sock.send(buf, 0, buf.length, rinfo.port, rinfo.address);
+        } catch {
+          // ignore malformed packet
+        }
+      });
+      sock.bind(this.udpPort);
+      this.udpResponderSocket = sock;
+    } catch {
+      // ignore if port busy
     }
   }
 

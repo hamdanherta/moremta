@@ -141,6 +141,10 @@ import com.moremta.app.security.SecurePasswordStore
 import com.moremta.app.security.TlsCertificateManager
 import com.moremta.app.transfer.TransferDirection
 import com.moremta.app.transfer.TransferStatus
+import com.moremta.app.util.AndroidUpdateInfo
+import com.moremta.app.util.GitHubUpdater
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import java.io.File
 import java.io.FileOutputStream
 
@@ -312,6 +316,16 @@ private fun MoremtaMainApp(
             )
         } else {
             discoveryScanner.stopScanning()
+        }
+    }
+
+    // Jika controller masuk otomatis via Password tanpa Terima/Tolak, langsung minta izin layar Android 1x
+    LaunchedEffect(hostState.needsAutoScreenCapture) {
+        if (hostState.needsAutoScreenCapture && !HostSessionManager.isCaptureAttached) {
+            val pm = context.getSystemService(MediaProjectionManager::class.java)
+            if (pm != null) {
+                projectionLauncher.launch(pm.createScreenCaptureIntent())
+            }
         }
     }
 
@@ -525,24 +539,9 @@ private fun MoremtaMainApp(
                         a11yActive = a11yActive,
                         isEn = isEn,
                         onCopyId = { copyText(context, appState.deviceId9, "ID Moremta") },
-                        onNewId = {
-                            val newId = store.regenerateDeviceId9()
-                            HostSessionManager.updateAdvertisedId(context, newId)
-                        },
                         onShowQr = { showQrDialog = true },
                         onToggleViewOnly = { enabled ->
                             store.updateSettings { it.copy(viewOnlyDefault = enabled) }
-                        },
-                        onStartHost = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                            val pm = context.getSystemService(MediaProjectionManager::class.java)
-                            if (pm != null) {
-                                projectionLauncher.launch(pm.createScreenCaptureIntent())
-                            }
                         },
                         onStopHost = {
                             context.startService(HostForegroundService.createStopIntent(context))
@@ -607,7 +606,16 @@ private fun MoremtaMainApp(
                         localIp = hostState.localIp,
                         certFp = certFingerprint,
                         isEn = isEn,
-                        onUpdateSettings = { store.updateSettings(it) },
+                        onRegenerateId = {
+                            val newId = store.regenerateDeviceId9()
+                            HostSessionManager.updateAdvertisedId(context, newId)
+                            Toast.makeText(context, "ID baru: ${CryptoUtils.formatDeviceId9(newId)}", Toast.LENGTH_SHORT).show()
+                        },
+                        onUpdateSettings = { transform ->
+                            store.updateSettings(transform)
+                            val st = store.state.value.settings
+                            HostSessionManager.applyNetworkProfile(st.networkProfile, st.videoPreset)
+                        },
                         onExportSafeLogs = {
                             copyText(context, store.exportSafeLogs().ifBlank { "(Belum ada log)" }, "Log Aman Moremta")
                         },
@@ -664,10 +672,8 @@ private fun HostMonochromeScreen(
     a11yActive: Boolean,
     isEn: Boolean,
     onCopyId: () -> Unit,
-    onNewId: () -> Unit,
     onShowQr: () -> Unit,
     onToggleViewOnly: (Boolean) -> Unit,
-    onStartHost: () -> Unit,
     onStopHost: () -> Unit,
     onOpenA11y: () -> Unit,
     onSendClipboard: () -> Unit,
@@ -777,39 +783,18 @@ private fun HostMonochromeScreen(
                 }
             }
 
-            // Right Pure-White Sibling Card
+            // Right Pure-White Sibling Card (Status saja — Ganti ID dipindah ke Pengaturan)
             TactileCard(
                 modifier = Modifier.weight(0.85f),
                 containerColor = MaterialTheme.colorScheme.surface,
-                onClick = onNewId,
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "STATUS",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Default.Refresh,
-                                contentDescription = "ID Baru",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        text = "STATUS",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Text(
                         text = when {
                             hostState.connectedClientName != null -> if (isEn) "Live" else "Aktif"
@@ -825,7 +810,7 @@ private fun HostMonochromeScreen(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
                         Text(
-                            text = if (isEn) "New ID" else "ID Baru",
+                            text = if (appState.settings.passwordEnabled) "Password" else "ID 9 Digit",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -995,17 +980,6 @@ private fun HostMonochromeScreen(
                     ) {
                         Text(if (isEn) "Stop Screen Share" else "Hentikan Berbagi Layar", fontWeight = FontWeight.SemiBold)
                     }
-                } else {
-                    Button(
-                        onClick = onStartHost,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                    ) {
-                        Text(
-                            if (isEn) "Pre-Authorize Screen Share" else "Aktifkan Layar Sekarang",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
             }
         }
@@ -1045,12 +1019,12 @@ private fun ControllerMonochromeScreen(
     onPreset: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
-    var manualIp by remember { mutableStateOf("") }
-    var manualPort by remember { mutableStateOf(ProtocolConstants.DEFAULT_PORT.toString()) }
+    var targetIdDraft by remember { mutableStateOf("") }
     var authPassword by remember { mutableStateOf("") }
     var rememberDevice by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    val ctx = LocalContext.current
 
     if (controllerState.status == ControllerConnStatus.CONNECTED) {
         Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1118,7 +1092,13 @@ private fun ControllerMonochromeScreen(
                     9f / 20f
                 }
                 if (controllerState.emergencyBitmap != null) {
-                    Image(bitmap = controllerState.emergencyBitmap.asImageBitmap(), contentDescription = "Emergency", modifier = Modifier.fillMaxSize())
+                    val bmp = controllerState.emergencyBitmap
+                    val bmpAspect = if (bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else aspect
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Remote Screen",
+                        modifier = Modifier.aspectRatio(bmpAspect),
+                    )
                 } else {
                     AndroidView(
                         modifier = Modifier.aspectRatio(aspect),
@@ -1287,35 +1267,39 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        // Manual IP fallback card
+        // Sambung via ID 9 Digit (bisa ke Windows PC maupun HP Android lain!)
         TactileCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(if (isEn) "Direct IP" else "Sambung IP Manual", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = manualIp,
-                        onValueChange = { manualIp = it },
-                        label = { Text("IP LAN") },
-                        singleLine = true,
-                        modifier = Modifier.weight(2f),
-                    )
-                    OutlinedTextField(
-                        value = manualPort,
-                        onValueChange = { manualPort = it },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                Text(
+                    if (isEn) "Connect via 9-Digit ID (PC or Phone)" else "Sambung via ID 9 Digit (PC atau HP)",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                )
+                OutlinedTextField(
+                    value = targetIdDraft,
+                    onValueChange = { targetIdDraft = it },
+                    label = { Text("ID 9 Digit (contoh: 230 008 292)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Button(
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
-                        val p = manualPort.toIntOrNull() ?: ProtocolConstants.DEFAULT_PORT
-                        if (manualIp.isNotBlank()) onConnect(manualIp.trim(), p, "ip", null, null)
+                        val digits = CryptoUtils.normalizeDeviceId9(targetIdDraft)
+                        val match = discoveredDevices.firstOrNull { it.id == digits }
+                        if (match != null) {
+                            onConnect(match.ip, match.port, "id", match.id, null)
+                        } else {
+                            Toast.makeText(
+                                ctx,
+                                if (isEn) "Device ID not found on LAN yet." else "ID belum ditemukan di LAN. Pastikan perangkat aktif di Wi-Fi sama.",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     },
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                 ) {
-                    Text(if (isEn) "Connect" else "Hubungkan")
+                    Text(if (isEn) "Connect by ID" else "Hubungkan via ID")
                 }
                 controllerState.errorMessage?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
@@ -1496,14 +1480,18 @@ private fun SettingsMonochromeScreen(
     localIp: String,
     certFp: String,
     isEn: Boolean,
+    onRegenerateId: () -> Unit,
     onUpdateSettings: ((com.moremta.app.data.AppSettings) -> com.moremta.app.data.AppSettings) -> Unit,
     onExportSafeLogs: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val s = appState.settings
     var nameDraft by remember(s.deviceName) { mutableStateOf(s.deviceName) }
     var newPassword by remember { mutableStateOf("") }
     var hasPwd by remember { mutableStateOf(passwordStore.hasPassword()) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
 
     val overlayGranted = Settings.canDrawOverlays(context)
     val pm = context.getSystemService(PowerManager::class.java)
@@ -1545,12 +1533,32 @@ private fun SettingsMonochromeScreen(
             SettingSwitchRow(if (isEn) "Keep Screen On" else "Jaga Layar Menyala", s.keepScreenOnStandby) { v ->
                 onUpdateSettings { it.copy(keepScreenOnStandby = v) }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text(if (isEn) "9-Digit Device ID" else "ID 9 Digit Perangkat", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text(CryptoUtils.formatDeviceId9(appState.deviceId9), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = onRegenerateId) {
+                    Text(if (isEn) "Change ID" else "Ganti ID")
+                }
+            }
         }
 
         // 2. Keamanan
         SettingsGroupCard(if (isEn) "2. Security" else "2. Keamanan") {
             SettingSwitchRow(if (isEn) "Require Accept/Reject" else "Wajib Konfirmasi Terima/Tolak", s.requireAcceptReject) { v ->
                 onUpdateSettings { it.copy(requireAcceptReject = v) }
+            }
+            SettingSwitchRow(
+                if (isEn) "Auto-approve with Password (skip Accept)" else "Password benar langsung masuk (tanpa Terima)",
+                s.passwordAutoApprove,
+            ) { v ->
+                onUpdateSettings { it.copy(passwordAutoApprove = v) }
             }
             OutlinedTextField(
                 value = newPassword,
@@ -1582,12 +1590,21 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 3. Video & Jaringan
-        SettingsGroupCard(if (isEn) "3. Video & Network" else "3. Video & Jaringan") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("default" to "1080p", "balanced" to "720p", "data_saver" to "540p").forEach { (code, label) ->
-                    PillChoice(label = label, selected = s.videoPreset == code) {
-                        onUpdateSettings { it.copy(videoPreset = code) }
+        // 3. Profil Kelancaran, Video & Jaringan
+        SettingsGroupCard(if (isEn) "3. Smoothness & Network" else "3. Kelancaran & Jaringan") {
+            Text(
+                if (isEn) "Smoothness Profile (Local LAN vs Cross-Network)" else "Profil Kelancaran (Satu Jaringan vs Beda Jaringan)",
+                fontSize = 12.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "lan_smooth" to (if (isEn) "LAN Smooth" else "Lokal Lancar"),
+                    "balanced" to (if (isEn) "Balanced" else "Seimbang"),
+                    "cross_network" to (if (isEn) "Cross-Net" else "Beda Jaringan"),
+                ).forEach { (code, label) ->
+                    PillChoice(label = label, selected = s.networkProfile == code) {
+                        onUpdateSettings { it.copy(networkProfile = code) }
                     }
                 }
             }
@@ -1598,8 +1615,58 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 4. Wizard Izin & Diagnosa
-        SettingsGroupCard(if (isEn) "4. Permissions & Diagnostics" else "4. Wizard Izin & Diagnosa") {
+        // 4. Pembaruan Aplikasi (GitHub Release)
+        SettingsGroupCard(if (isEn) "4. App Updates (GitHub)" else "4. Pembaruan Aplikasi (GitHub)") {
+            Text("Versi saat ini: v${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(
+                enabled = !checkingUpdate,
+                shape = RoundedCornerShape(999.dp),
+                onClick = {
+                    checkingUpdate = true
+                    scope.launch {
+                        updateInfo = GitHubUpdater.checkLatestRelease(BuildConfig.VERSION_NAME)
+                        checkingUpdate = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (checkingUpdate) (if (isEn) "Checking GitHub..." else "Memeriksa GitHub...") else (if (isEn) "Check for Updates" else "Cek Pembaruan"))
+            }
+            updateInfo?.let { info ->
+                if (!info.ok) {
+                    Text(info.errorMessage ?: "Gagal cek update", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.error)
+                } else if (info.hasUpdate && info.downloadUrl != null) {
+                    Text(
+                        if (isEn) "New version available: v${info.latestVersion}" else "Tersedia versi baru: v${info.latestVersion}",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.5.sp,
+                    )
+                    OutlinedButton(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = {
+                            val ok = GitHubUpdater.enqueueApkDownload(context, info.downloadUrl, info.assetName ?: "Moremta.apk")
+                            Toast.makeText(
+                                context,
+                                if (ok) "Mengunduh ${info.assetName} ke folder Download..." else "Gagal memulai unduhan",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (isEn) "Download Update (.apk)" else "Unduh Pembaruan (.apk)")
+                    }
+                } else {
+                    Text(
+                        if (isEn) "You are on the latest version (v${info.latestVersion})." else "Aplikasi sudah versi terbaru (v${info.latestVersion}).",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        // 5. Wizard Izin & Diagnosa
+        SettingsGroupCard(if (isEn) "5. Permissions & Diagnostics" else "5. Wizard Izin & Diagnosa") {
             PermissionRow(if (isEn) "Accessibility Service" else "Layanan Aksesibilitas", a11yActive) {
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }

@@ -4,12 +4,18 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '1.0.0',
+  appVersion: '1.1.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
   updateSettings: (partial: Record<string, unknown>) => ipcRenderer.invoke('moremta:update-settings', partial),
   regenerateId: () => ipcRenderer.invoke('moremta:regenerate-id'),
+  setHostPassword: (password: string) => ipcRenderer.invoke('moremta:set-host-password', password),
+  clearHostPassword: () => ipcRenderer.invoke('moremta:clear-host-password'),
+  hostRespondAuth: (accept: boolean) => ipcRenderer.invoke('moremta:host-respond-auth', accept),
+  hostDisconnectClient: () => ipcRenderer.invoke('moremta:host-disconnect-client'),
+  checkUpdate: () => ipcRenderer.invoke('moremta:check-update'),
+  downloadUpdate: (url: string, fileName: string) => ipcRenderer.invoke('moremta:download-update', { url, fileName }),
   revokeHost: (hostUuid: string) => ipcRenderer.invoke('moremta:revoke-host', hostUuid),
   clearHistory: () => ipcRenderer.invoke('moremta:clear-history'),
   scanLan: () => ipcRenderer.invoke('moremta:scan-lan'),
@@ -62,5 +68,15 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
     const handler = (_e: unknown, text: string) => cb(text);
     ipcRenderer.on('moremta:clipboard-received', handler);
     return () => ipcRenderer.removeListener('moremta:clipboard-received', handler);
+  },
+  onHostStatusUpdate: (cb: (status: unknown) => void) => {
+    const handler = (_e: unknown, status: unknown) => cb(status);
+    ipcRenderer.on('moremta:host-status-update', handler);
+    return () => ipcRenderer.removeListener('moremta:host-status-update', handler);
+  },
+  onUpdateDownloadProgress: (cb: (progress: { percent: number; downloadedBytes: number; totalBytes: number }) => void) => {
+    const handler = (_e: unknown, progress: { percent: number; downloadedBytes: number; totalBytes: number }) => cb(progress);
+    ipcRenderer.on('moremta:update-download-progress', handler);
+    return () => ipcRenderer.removeListener('moremta:update-download-progress', handler);
   },
 });

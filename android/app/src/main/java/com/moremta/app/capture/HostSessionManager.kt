@@ -91,7 +91,7 @@ object HostSessionManager {
                 val settings = store.state.value.settings
                 val port = settings.tcpPort
                 activePort = port
-                currentPreset = settings.videoPreset
+                currentPreset = mapNetworkProfileToPreset(settings.networkProfile, settings.videoPreset)
                 currentRotation = getDisplayRotationDegrees(ctx)
 
                 val tlsIdentity = TlsCertificateManager.getOrCreateIdentity(ctx.filesDir, settings.deviceName)
@@ -142,6 +142,7 @@ object HostSessionManager {
                             sessionConnectedAtMs = System.currentTimeMillis()
                             encoder?.setPaused(false)
                             encoder?.requestKeyFrame()
+                            val needCapture = !isCaptureAttached
                             discoveryManager?.updateAdvertisement(
                                 HostAdvertisementInfo(
                                     id = store.state.value.deviceId9,
@@ -156,6 +157,7 @@ object HostSessionManager {
                                 it.copy(
                                     connectedClientName = clientName,
                                     connectedClientIp = clientIp,
+                                    needsAutoScreenCapture = needCapture,
                                     statusMessage = "Terhubung aman (WSS) dengan $clientName ($clientIp)",
                                     errorMessage = null,
                                 )
@@ -368,6 +370,7 @@ object HostSessionManager {
             HostRuntimeState.update {
                 it.copy(
                     isRunning = true,
+                    needsAutoScreenCapture = false,
                     videoResolution = "${cfg.width}x${cfg.height}",
                     videoPreset = cfg.preset,
                     captureMode = "mediaprojection",
@@ -472,6 +475,23 @@ object HostSessionManager {
                 delay(1100L)
             }
         }
+    }
+
+    fun applyNetworkProfile(profile: String, fallbackPreset: String) {
+        val mapped = mapNetworkProfileToPreset(profile, fallbackPreset)
+        if (mapped != currentPreset) {
+            currentPreset = mapped
+            if (isCaptureAttached) {
+                restartEncoder(mapped, null)
+            }
+        }
+    }
+
+    private fun mapNetworkProfileToPreset(profile: String, fallbackPreset: String): String = when (profile) {
+        "lan_smooth" -> "default"
+        "cross_network" -> "data_saver"
+        "balanced" -> "balanced"
+        else -> fallbackPreset
     }
 
     private fun getDisplayRotationDegrees(context: Context): Int {

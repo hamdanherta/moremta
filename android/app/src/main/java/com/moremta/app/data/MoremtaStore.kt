@@ -54,10 +54,12 @@ data class AppSettings(
     // 2. Keamanan
     val requireAcceptReject: Boolean = true,
     val passwordEnabled: Boolean = false,
+    val passwordAutoApprove: Boolean = true,
     val viewOnlyDefault: Boolean = false,
     val allowIpConnect: Boolean = true,
-    // 3. Tampilan & Video
+    // 3. Tampilan & Video / Kelancaran
     val videoPreset: String = "balanced", // "default" | "balanced" | "data_saver"
+    val networkProfile: String = "lan_smooth", // "lan_smooth" | "balanced" | "cross_network"
     val adaptiveBitrate: Boolean = true,
     val enableEmergencyScreenshot: Boolean = true,
     // 4. Kontrol & Input
