@@ -151,6 +151,7 @@ import com.moremta.app.capture.HostForegroundService
 import com.moremta.app.capture.HostRuntimeState
 import com.moremta.app.capture.HostRuntimeUiState
 import com.moremta.app.capture.HostSessionManager
+import com.moremta.app.capture.StandbyForegroundService
 import com.moremta.app.controller.AndroidRemoteClient
 import com.moremta.app.controller.ControllerConnStatus
 import com.moremta.app.controller.ControllerSessionState
@@ -227,6 +228,7 @@ class MainActivity : ComponentActivity() {
         passwordStore = SecurePasswordStore(filesDir)
         remoteClient = AndroidRemoteClient(store)
         discoveryScanner = LanDiscoveryManager(this, store.state.value.settings.udpDiscoveryPort)
+        StandbyForegroundService.ensureRunning(this)
         HostSessionManager.ensureStandbyListening(this)
 
         setContent {

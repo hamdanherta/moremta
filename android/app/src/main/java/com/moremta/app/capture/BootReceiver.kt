@@ -17,6 +17,8 @@ import com.moremta.app.R
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
+        // Langsung jalankan StandbyForegroundService pasca restart agar HP langsung terdeteksi tanpa buka app
+        StandbyForegroundService.ensureRunning(context)
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val channelId = "moremta_boot_reminder"
         nm.createNotificationChannel(

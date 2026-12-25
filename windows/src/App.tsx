@@ -352,6 +352,7 @@ export default function App() {
   const [acceptAllowClipboard, setAcceptAllowClipboard] = useState(true);
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const lastMoveSentRef = useRef<number>(0);
+  const disconnectingRef = useRef<boolean>(false);
   const [diagResult, setDiagResult] = useState<{
     localIp: string;
     interfaces: Array<{ name: string; address: string; netmask: string }>;
@@ -427,6 +428,13 @@ export default function App() {
     });
 
     const offSession = api.onSessionUpdate((snap) => {
+      if (disconnectingRef.current) {
+        if (snap.status === 'idle' || snap.status === 'connecting' || snap.status === 'awaiting_auth') {
+          disconnectingRef.current = false;
+        } else {
+          return;
+        }
+      }
       setSession(snap);
       if (snap.status === 'idle') {
         playerRef.current?.reset();
@@ -436,6 +444,7 @@ export default function App() {
     const offUpd = api.onUpdateDownloadProgress((p) => setUpdateDownloadPct(p.percent));
     const offDiscovery = api.onDiscoveryUpdate((list) => setDevices(list));
     const offVideo = api.onVideoPacket((bytes) => {
+      if (disconnectingRef.current) return;
       let decoded;
       try {
         decoded = decodeBinaryVideoFrame(bytes);
@@ -672,6 +681,25 @@ export default function App() {
     setPersisted(next);
   };
 
+  // Putus koneksi SECARA INSTAN (0ms): tutup preview di React segera tanpa menunggu antrean frame IPC!
+  const handleDisconnectNow = () => {
+    disconnectingRef.current = true;
+    playerRef.current?.reset();
+    if (isPhoneWindowMode) {
+      setIsPhoneWindowMode(false);
+      api?.setPhoneWindowMode(false, false);
+    }
+    setShowChatPanel(false);
+    setShowShortcutsBar(false);
+    setSession((prev) => ({
+      ...prev,
+      status: 'idle',
+      statusText: 'Terputus oleh pengguna.',
+      errorText: null,
+    }));
+    api?.disconnect();
+  };
+
   const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode }> = useMemo(
     () => [
       { id: 'remote', label: 'Remote', icon: <MonitorSmartphone className="h-[18px] w-[18px]" /> },
@@ -793,7 +821,7 @@ export default function App() {
           <div className="pt-4">
             <button
               type="button"
-              onClick={() => api?.disconnect()}
+              onClick={handleDisconnectNow}
               className="btn-capsule-outline flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-semibold text-[var(--danger)]"
             >
               <span>{isEn ? 'Disconnect' : 'Putuskan Sesi'}</span>
@@ -1060,11 +1088,11 @@ export default function App() {
                 </section>
               </>
             ) : isPhoneWindowMode ? (
-              /* MODE JENDELA HP (Pop-out Floating Phone Window — geser bebas & drag-drop file langsung!) */
-              <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-[var(--surface-panel)] p-2 shadow-lg">
-                <div className="mb-1.5 flex items-center justify-between gap-1.5 border-b border-[var(--border-row)] pb-1.5">
+              /* MODE JENDELA HP (Pop-out Floating Phone Window — geser bebas, drag-drop file & navbar bawah SELALU tampil!) */
+              <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-[var(--surface-panel)] p-2 shadow-lg">
+                <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-row)] pb-1.5">
                   <span className="truncate text-[12px] font-bold text-[var(--ink-primary)]">
-                    {session.hostName} • {stats.fps} FPS
+                    {session.hostName}{showMetrics ? ` • ${stats.fps} FPS` : ''}
                   </span>
                   <div className="flex items-center gap-1">
                     <button
@@ -1095,50 +1123,32 @@ export default function App() {
                         setIsPhoneWindowMode(false);
                         api?.setPhoneWindowMode(false, false);
                       }}
-                      title="Kembali ke Mode Penuh"
+                      title="Kembali ke Mode Ringkas"
                       className="btn-capsule-outline rounded-full p-1"
                     >
                       <Maximize2 className="h-3 w-3" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setIsPhoneWindowMode(false);
-                        api?.setPhoneWindowMode(false, false);
-                        api?.disconnect();
-                      }}
+                      onClick={handleDisconnectNow}
                       className="rounded-full bg-[var(--danger)] px-2.5 py-0.5 text-[11px] font-bold text-white"
                     >
                       Putus
                     </button>
                   </div>
                 </div>
-                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-slate-950">
-                  <div
-                    className="relative flex h-full items-center justify-center"
-                    style={{
-                      aspectRatio:
-                        stats.width > 0 && stats.height > 0
-                          ? `${stats.width} / ${stats.height}`
-                          : session.videoWidth > 0 && session.videoHeight > 0
-                            ? `${session.videoWidth} / ${session.videoHeight}`
-                            : '9 / 20',
-                      maxWidth: '100%',
-                      maxHeight: '100%',
-                    }}
-                  >
-                    <canvas
-                      ref={canvasRef}
-                      onPointerDown={handleCanvasPointerDown}
-                      onPointerMove={handleCanvasPointerMove}
-                      onPointerUp={handleCanvasPointerUp}
-                      onPointerCancel={handleCanvasPointerCancel}
-                      onWheel={handleCanvasWheel}
-                      className="h-full w-full object-contain"
-                    />
-                  </div>
+                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-slate-950 p-1">
+                  <canvas
+                    ref={canvasRef}
+                    onPointerDown={handleCanvasPointerDown}
+                    onPointerMove={handleCanvasPointerMove}
+                    onPointerUp={handleCanvasPointerUp}
+                    onPointerCancel={handleCanvasPointerCancel}
+                    onWheel={handleCanvasWheel}
+                    className="max-h-full max-w-full object-contain"
+                  />
                 </div>
-                <div className="mt-1.5 flex items-center justify-between gap-1 pt-1">
+                <div className="mt-1.5 flex shrink-0 items-center justify-between gap-1 border-t border-[var(--border-row)] pt-1.5">
                   {[
                     { action: 'back', label: 'Back' },
                     { action: 'home', label: 'Home' },
@@ -1151,7 +1161,7 @@ export default function App() {
                       type="button"
                       disabled={session.viewOnly}
                       onClick={() => api?.sendKey({ kind: 'system', action: btn.action })}
-                      className="btn-capsule-outline flex-1 py-1 text-[11px] font-semibold"
+                      className="btn-capsule-outline flex-1 py-1.5 text-[11px] font-semibold"
                     >
                       {btn.label}
                     </button>
@@ -1306,7 +1316,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => api?.disconnect()}
+                      onClick={handleDisconnectNow}
                       className="rounded-full bg-[var(--danger)] px-3 py-1 text-[12px] font-semibold text-white transition-transform active:scale-95"
                     >
                       {isEn ? 'Disconnect' : 'Putus'}
