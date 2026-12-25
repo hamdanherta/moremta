@@ -656,6 +656,7 @@ export class MoremtaWssClient {
           captureMode: String(p.captureMode || 'mediaprojection'),
           accessibilityActive: Boolean(p.accessibilityActive),
           viewOnly: Boolean(p.viewOnly) || this.store.getState().settings.viewOnlyDefault,
+          privacyScreen: typeof p.privacyScreen === 'boolean' ? p.privacyScreen : this.snapshot.privacyScreen,
         });
         break;
       }

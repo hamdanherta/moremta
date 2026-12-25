@@ -75,6 +75,7 @@ object HostSessionManager {
     @Volatile private var sessionConnectedAtMs: Long = 0L
     @Volatile private var activePort: Int = ProtocolConstants.DEFAULT_PORT
     @Volatile private var certFingerprint: String = ""
+    @Volatile private var privacyScreenActive: Boolean = false
 
     private var transferCollectJob: Job? = null
 
@@ -129,6 +130,20 @@ object HostSessionManager {
                             encoder != null -> "mediaprojection"
                             emergencyJob?.isActive == true -> "emergency_screenshot"
                             else -> "stopped"
+                        }
+
+                        override fun isPrivacyScreenActive(): Boolean = privacyScreenActive
+
+                        override fun onTogglePrivacyScreen(): Boolean {
+                            val next = !privacyScreenActive
+                            val a11y = MoremtaAccessibilityService.instance
+                            if (a11y != null) {
+                                a11y.setPrivacyScreen(next)
+                                privacyScreenActive = next
+                            } else {
+                                privacyScreenActive = false
+                            }
+                            return privacyScreenActive
                         }
 
                         override fun onPendingAuthRequest(prompt: PendingAuthPrompt) {
@@ -219,6 +234,11 @@ object HostSessionManager {
                                 )
                             }
                             sessionConnectedAtMs = 0L
+                            // Kembalikan kecerahan layar HP ke normal saat controller memutus koneksi
+                            if (privacyScreenActive) {
+                                privacyScreenActive = false
+                                MoremtaAccessibilityService.instance?.setPrivacyScreen(false)
+                            }
                             // Langsung hentikan berbagi layar saat Desktop/Controller memutus koneksi
                             detachMediaProjectionOnly()
                             runCatching { ctx.startService(HostForegroundService.createStopIntent(ctx)) }

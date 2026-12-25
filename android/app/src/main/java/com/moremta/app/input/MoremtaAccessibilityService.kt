@@ -5,12 +5,17 @@ import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -32,6 +37,12 @@ class MoremtaAccessibilityService : AccessibilityService() {
     private var activeDragStartY: Float = 0f
     private var activeDragStartMs: Long = 0L
     private var isDragging: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var privacyOverlayView: View? = null
+
+    @Volatile
+    var isPrivacyScreenActive: Boolean = false
+        private set
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -52,11 +63,54 @@ class MoremtaAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        setPrivacyScreen(false)
         if (instance === this) {
             instance = null
         }
         _isConnected.value = false
         super.onDestroy()
+    }
+
+    /**
+     * Gelapkan / matikan lampu layar fisik HP tanpa memblokir sentuhan & tanpa menghitamkan stream video.
+     * Memakai 1x1 TYPE_ACCESSIBILITY_OVERLAY transparan dengan screenBrightness = BRIGHTNESS_OVERRIDE_OFF (0.0f)
+     * + FLAG_KEEP_SCREEN_ON agar layar tetap hidup untuk remote kontrol tapi gelap secara fisik.
+     */
+    fun setPrivacyScreen(enable: Boolean): Boolean {
+        isPrivacyScreenActive = enable
+        mainHandler.post {
+            val wm = getSystemService(WindowManager::class.java) ?: return@post
+            if (!enable) {
+                privacyOverlayView?.let { v ->
+                    runCatching { wm.removeViewImmediate(v) }
+                }
+                privacyOverlayView = null
+                return@post
+            }
+            if (privacyOverlayView != null) return@post
+            try {
+                val view = View(this)
+                val params = WindowManager.LayoutParams(
+                    1,
+                    1,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+                }
+                wm.addView(view, params)
+                privacyOverlayView = view
+            } catch (e: Exception) {
+                Log.w(TAG, "Gagal memasang overlay gelapkan layar: ${e.message}")
+                isPrivacyScreenActive = false
+            }
+        }
+        return true
     }
 
     fun performGesture(

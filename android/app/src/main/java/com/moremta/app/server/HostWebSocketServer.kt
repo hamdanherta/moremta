@@ -97,6 +97,8 @@ interface HostServerCallbacks {
     fun isAccessibilityActive(): Boolean
     fun isCaptureActive(): Boolean
     fun getCaptureMode(): String
+    fun isPrivacyScreenActive(): Boolean = false
+    fun onTogglePrivacyScreen(): Boolean = false
     fun onPendingAuthRequest(prompt: PendingAuthPrompt)
     fun onAuthPromptDismissed()
     fun onPendingFileOffer(prompt: PendingFileOfferPrompt)
@@ -486,6 +488,7 @@ class HostWebSocketServer(
                             captureMode = callbacks.getCaptureMode(),
                             accessibilityActive = callbacks.isAccessibilityActive(),
                             viewOnly = viewOnly,
+                            privacyScreen = callbacks.isPrivacyScreenActive(),
                         ),
                     ),
                 )
@@ -528,6 +531,23 @@ class HostWebSocketServer(
                     "set_preset" -> ctrl.preset?.let { callbacks.onVideoPresetChanged(it, ctrl.targetFps) }
                     "pause" -> callbacks.onVideoPauseChanged(true)
                     "resume" -> callbacks.onVideoPauseChanged(false)
+                    "toggle_privacy_screen" -> {
+                        val active = callbacks.onTogglePrivacyScreen()
+                        sendEnvelope(
+                            conn,
+                            "host_state",
+                            ProtocolJson.encodeToJsonElement(
+                                HostStatePayload(
+                                    screenLocked = false,
+                                    captureActive = callbacks.isCaptureActive(),
+                                    captureMode = callbacks.getCaptureMode(),
+                                    accessibilityActive = callbacks.isAccessibilityActive(),
+                                    viewOnly = store.state.value.settings.viewOnlyDefault,
+                                    privacyScreen = active,
+                                ),
+                            ),
+                        )
+                    }
                 }
             }
 

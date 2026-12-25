@@ -21,6 +21,7 @@ import com.moremta.app.protocol.ClipboardSyncPayload
 import com.moremta.app.protocol.ErrorPayload
 import com.moremta.app.protocol.HelloAckPayload
 import com.moremta.app.protocol.HelloPayload
+import com.moremta.app.protocol.HostStatePayload
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
 import com.moremta.app.protocol.InputTouchPayload
@@ -474,6 +475,16 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                         activeMonitorIndex = ml.activeIndex,
                         privacyScreen = ml.privacyScreen,
                         inputLocked = ml.inputLocked,
+                    )
+                }
+            }
+
+            "host_state" -> {
+                val hs = runCatching { ProtocolJson.decodeFromJsonElement<HostStatePayload>(env.payload) }.getOrNull() ?: return
+                _state.update {
+                    it.copy(
+                        viewOnly = hs.viewOnly,
+                        privacyScreen = hs.privacyScreen,
                     )
                 }
             }

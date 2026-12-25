@@ -1683,14 +1683,15 @@ private fun ControllerMonochromeScreen(
                             tint = if (controllerState.chatMessages.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                    // Tombol Gelapkan Layar target — berlaku untuk kontrol PC Windows maupun HP Android!
+                    IconButton(onClick = onTogglePrivacy) {
+                        Icon(
+                            if (controllerState.privacyScreen) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = "Gelapkan Layar Target",
+                            tint = if (controllerState.privacyScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                     if (isWindowsTarget) {
-                        IconButton(onClick = onTogglePrivacy) {
-                            Icon(
-                                if (controllerState.privacyScreen) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Layar Privasi",
-                                tint = if (controllerState.privacyScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
                         IconButton(onClick = onToggleLockInput) {
                             Icon(
                                 Icons.Default.Lock,

@@ -191,6 +191,7 @@ data class HostStatePayload(
     val captureMode: String,
     val accessibilityActive: Boolean,
     val viewOnly: Boolean = false,
+    val privacyScreen: Boolean = false,
     val reason: String? = null,
 )
 

@@ -1144,6 +1144,16 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                      title={session.privacyScreen ? 'Nyalakan Layar Perangkat Target' : 'Gelapkan Layar Perangkat Target'}
+                      className={`rounded-full p-1 ${
+                        session.privacyScreen ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
+                      }`}
+                    >
+                      <EyeOff className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => api?.pickAndSendFile()}
                       title="Kirim File ke HP"
                       className="btn-capsule-outline rounded-full p-1"
@@ -1261,31 +1271,29 @@ export default function App() {
                       <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Keys</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                      title={isEn ? 'Dim/Blackout Target Device Screen' : 'Gelapkan / Matikan Layar Perangkat Target (tetap bisa dikontrol)'}
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                        session.privacyScreen ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                      }`}
+                    >
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{session.privacyScreen ? (isEn ? 'Screen Dark' : 'Layar Gelap') : isEn ? 'Darken Screen' : 'Gelapkan Layar'}</span>
+                    </button>
                     {session.hostPlatform === 'windows' && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
-                          title={isEn ? 'Privacy Black Screen on Host' : 'Layar Privasi Hitam di PC Target'}
-                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                            session.privacyScreen ? 'btn-capsule-primary' : 'btn-capsule-outline'
-                          }`}
-                        >
-                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{isEn ? 'Privacy' : 'Privasi'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => api?.sendVideoControl({ action: 'toggle_lock_input' })}
-                          title={isEn ? 'Lock Physical Mouse/Keyboard on Host' : 'Kunci Mouse/Keyboard Fisik PC Target'}
-                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                            session.inputLocked ? 'bg-amber-600 text-white' : 'btn-capsule-outline'
-                          }`}
-                        >
-                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{session.inputLocked ? (isEn ? 'Locked' : 'Terkunci') : isEn ? 'Lock Input' : 'Kunci Input'}</span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => api?.sendVideoControl({ action: 'toggle_lock_input' })}
+                        title={isEn ? 'Lock Physical Mouse/Keyboard on Host' : 'Kunci Mouse/Keyboard Fisik PC Target'}
+                        className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                          session.inputLocked ? 'bg-amber-600 text-white' : 'btn-capsule-outline'
+                        }`}
+                      >
+                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{session.inputLocked ? (isEn ? 'Locked' : 'Terkunci') : isEn ? 'Lock Input' : 'Kunci Input'}</span>
+                      </button>
                     )}
                     <button
                       type="button"

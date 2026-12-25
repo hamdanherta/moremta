@@ -512,12 +512,13 @@ export class WindowsWssHost {
       backgroundColor: '#000000',
       webPreferences: { nodeIntegration: false, contextIsolation: true },
     });
+    win.setAlwaysOnTop(true, 'screen-saver');
     win.setContentProtection(true);
     win.setIgnoreMouseEvents(true);
     win.loadURL(
       'data:text/html;charset=utf-8,' +
         encodeURIComponent(
-          '<!doctype html><html><body style="margin:0;background:#000;color:#222;display:flex;align-items:flex-end;justify-content:center;height:100vh;font-family:sans-serif;font-size:12px;padding:12px;">Moremta Privacy Screen Active</body></html>',
+          '<!doctype html><html><body style="margin:0;background:#000;height:100vh;overflow:hidden;"></body></html>',
         ),
     );
     win.on('closed', () => {
