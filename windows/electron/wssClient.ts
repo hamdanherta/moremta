@@ -51,6 +51,11 @@ export interface SessionSnapshot {
   hostUuid: string;
   hostId: string;
   hostName: string;
+  hostPlatform: string;
+  monitors: Array<{ index: number; name: string; width: number; height: number }>;
+  activeMonitorIndex: number;
+  privacyScreen: boolean;
+  inputLocked: boolean;
   certFingerprint: string;
   sasCode: string;
   requireSas: boolean;
@@ -487,11 +492,26 @@ export class MoremtaWssClient {
           hostUuid,
           hostId: String(p.hostId || ''),
           hostName,
+          hostPlatform: String(p.platform || 'android'),
           certFingerprint: fp,
           sasCode: sas,
           requireSas: !qrMatched && tofu === 'unknown',
           viewOnly: Boolean(p.viewOnly),
           supportedAuthModes: Array.isArray(p.supportedAuthModes) ? (p.supportedAuthModes as string[]) : ['accept_reject'],
+        });
+        break;
+      }
+
+      case 'monitors_list': {
+        const monitors = Array.isArray(p.monitors)
+          ? (p.monitors as Array<{ index: number; name: string; width: number; height: number }>)
+          : [];
+        this.updateSnapshot({
+          ...this.snapshot,
+          monitors,
+          activeMonitorIndex: Number(p.activeIndex) || 0,
+          privacyScreen: Boolean(p.privacyScreen),
+          inputLocked: Boolean(p.inputLocked),
         });
         break;
       }
@@ -858,6 +878,11 @@ export class MoremtaWssClient {
       hostUuid: '',
       hostId: '',
       hostName: '',
+      hostPlatform: 'android',
+      monitors: [],
+      activeMonitorIndex: 0,
+      privacyScreen: false,
+      inputLocked: false,
       certFingerprint: '',
       sasCode: '',
       requireSas: false,

@@ -23,10 +23,12 @@ import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
 import com.moremta.app.protocol.InputTouchPayload
 import com.moremta.app.protocol.MessageEnvelope
+import com.moremta.app.protocol.MonitorsListPayload
 import com.moremta.app.protocol.PingPayload
 import com.moremta.app.protocol.PongPayload
 import com.moremta.app.protocol.ProtocolConstants
 import com.moremta.app.protocol.ProtocolJson
+import com.moremta.app.protocol.RemoteMonitorInfo
 import com.moremta.app.protocol.VideoConfigPayload
 import com.moremta.app.protocol.VideoControlPayload
 import com.moremta.app.security.CryptoUtils
@@ -82,8 +84,13 @@ data class ControllerSessionState(
     val pbkdf2Iterations: Int = ProtocolConstants.PBKDF2_ITERATIONS,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val rxFps: Int = 0,
     val pingMs: Long? = null,
     val viewOnly: Boolean = false,
+    val monitors: List<RemoteMonitorInfo> = emptyList(),
+    val activeMonitorIndex: Int = 0,
+    val privacyScreen: Boolean = false,
+    val inputLocked: Boolean = false,
     val statusMessage: String = "Pilih perangkat di LAN atau masukkan IP/ID.",
     val errorMessage: String? = null,
     val emergencyBitmap: Bitmap? = null,
@@ -108,6 +115,8 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     private var serverNonce: String = ""
     private var observedCertFp: String = ""
     private var pingSeq: Long = 0L
+    private var fpsFrameCount: Int = 0
+    private var fpsWindowStartMs: Long = 0L
 
     fun attachSurface(surface: Surface?) {
         renderSurface = surface
@@ -279,6 +288,21 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "set_preset", preset = preset)))
     }
 
+    fun switchMonitor(index: Int) {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "switch_monitor", monitorIndex = index)))
+    }
+
+    fun togglePrivacyScreen() {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "toggle_privacy_screen")))
+    }
+
+    fun toggleLockInput() {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "toggle_lock_input")))
+    }
+
     fun disconnect(reason: String = "USER_DISCONNECTED") {
         pingJob?.cancel()
         pingJob = null
@@ -403,6 +427,18 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                 }
             }
 
+            "monitors_list" -> {
+                val ml = runCatching { ProtocolJson.decodeFromJsonElement<MonitorsListPayload>(env.payload) }.getOrNull() ?: return
+                _state.update {
+                    it.copy(
+                        monitors = ml.monitors,
+                        activeMonitorIndex = ml.activeIndex,
+                        privacyScreen = ml.privacyScreen,
+                        inputLocked = ml.inputLocked,
+                    )
+                }
+            }
+
             "pong" -> {
                 val pong = runCatching { ProtocolJson.decodeFromJsonElement<PongPayload>(env.payload) }.getOrNull() ?: return
                 val rtt = (System.currentTimeMillis() - pong.echoSentAtMs).coerceAtLeast(0L)
@@ -419,6 +455,15 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     private fun handleBinaryFrame(bytes: ByteArray) {
         if (bytes.isEmpty() || bytes[0] != BinaryFrameCodec.TYPE_VIDEO) return
         val packet = runCatching { BinaryFrameCodec.decodeVideoFrame(bytes) }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        if (fpsWindowStartMs == 0L) fpsWindowStartMs = now
+        fpsFrameCount++
+        if (now - fpsWindowStartMs >= 1000L) {
+            val fps = ((fpsFrameCount * 1000L) / (now - fpsWindowStartMs).coerceAtLeast(1L)).toInt()
+            fpsFrameCount = 0
+            fpsWindowStartMs = now
+            _state.update { it.copy(rxFps = fps) }
+        }
         if (packet.isEmergencyJpeg) {
             val bmp = BitmapFactory.decodeByteArray(packet.payload, 0, packet.payload.size)
             if (bmp != null) {

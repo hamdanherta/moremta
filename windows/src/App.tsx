@@ -3,11 +3,14 @@ import {
   Activity,
   Camera,
   Clipboard,
+  EyeOff,
   FolderOpen,
   History,
+  Keyboard,
   Lock,
   Maximize2,
   Minimize2,
+  Monitor,
   MonitorSmartphone,
   Moon,
   PanelLeft,
@@ -63,6 +66,11 @@ interface SessionSnapshot {
   hostUuid: string;
   hostId: string;
   hostName: string;
+  hostPlatform: string;
+  monitors: Array<{ index: number; name: string; width: number; height: number }>;
+  activeMonitorIndex: number;
+  privacyScreen: boolean;
+  inputLocked: boolean;
   certFingerprint: string;
   sasCode: string;
   requireSas: boolean;
@@ -213,7 +221,7 @@ interface MoremtaDesktopApi {
   sendGesture: (payload: Record<string, unknown>) => void;
   sendTouch: (payload: Record<string, unknown>) => void;
   sendKey: (payload: Record<string, unknown>) => void;
-  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number }) => void;
+  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number; monitorIndex?: number }) => void;
   sendClipboard: () => Promise<{ ok: boolean; length?: number; error?: string }>;
   pickAndSendFile: () => Promise<{ ok: boolean; count: number }>;
   sendFilePath: (filePath: string) => Promise<{ ok: boolean }>;
@@ -285,6 +293,11 @@ export default function App() {
     hostUuid: '',
     hostId: '',
     hostName: '',
+    hostPlatform: 'android',
+    monitors: [],
+    activeMonitorIndex: 0,
+    privacyScreen: false,
+    inputLocked: false,
     certFingerprint: '',
     sasCode: '',
     requireSas: false,
@@ -319,6 +332,8 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isFullStage, setIsFullStage] = useState(true);
   const [showSidebarInRemote, setShowSidebarInRemote] = useState(false);
+  const [showStatsOverlay, setShowStatsOverlay] = useState(true);
+  const [showShortcutsBar, setShowShortcutsBar] = useState(false);
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const lastMoveSentRef = useRef<number>(0);
   const [diagResult, setDiagResult] = useState<{
@@ -1112,16 +1127,80 @@ export default function App() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {session.monitors.length > 1 && (
+                      <select
+                        aria-label="Pilih Monitor"
+                        value={session.activeMonitorIndex}
+                        onChange={(e) =>
+                          api?.sendVideoControl({ action: 'switch_monitor', monitorIndex: Number(e.target.value) })
+                        }
+                        className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
+                      >
+                        {session.monitors.map((m) => (
+                          <option key={m.index} value={m.index}>
+                            {m.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <select
                       aria-label="Preset kualitas video"
                       value={session.videoPreset}
                       onChange={(e) => api?.sendVideoControl({ action: 'set_preset', preset: e.target.value })}
-                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
+                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
                     >
                       <option value="default">1080p</option>
                       <option value="balanced">720p</option>
                       <option value="data_saver">540p</option>
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => setShowShortcutsBar((v) => !v)}
+                      title={isEn ? 'Keyboard Shortcuts' : 'Pintasan Keyboard'}
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                        showShortcutsBar ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                      }`}
+                    >
+                      <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Keys</span>
+                    </button>
+                    {session.hostPlatform === 'windows' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                          title={isEn ? 'Privacy Black Screen on Host' : 'Layar Privasi Hitam di PC Target'}
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.privacyScreen ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{isEn ? 'Privacy' : 'Privasi'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_lock_input' })}
+                          title={isEn ? 'Lock Physical Mouse/Keyboard on Host' : 'Kunci Mouse/Keyboard Fisik PC Target'}
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.inputLocked ? 'bg-amber-600 text-white' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{session.inputLocked ? (isEn ? 'Locked' : 'Terkunci') : isEn ? 'Lock Input' : 'Kunci Input'}</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowStatsOverlay((v) => !v)}
+                      title="Stats Overlay"
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                        showStatsOverlay ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                      }`}
+                    >
+                      <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Stats</span>
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {
@@ -1193,8 +1272,56 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Keyboard Shortcuts Quick Strip (TryDesk-style Keys Panel) */}
+                {showShortcutsBar && (
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-xl bg-[var(--bg-canvas)] px-3 py-2">
+                    {[
+                      { action: 'alt+tab', label: 'Alt+Tab' },
+                      { action: 'win', label: 'Win' },
+                      { action: 'win+d', label: 'Win+D' },
+                      { action: 'win+e', label: 'Explorer' },
+                      { action: 'esc', label: 'Esc' },
+                      { action: 'tab', label: 'Tab' },
+                      { action: 'enter', label: 'Enter' },
+                      { action: 'backspace', label: 'Bksp' },
+                      { action: 'ctrl+c', label: 'Ctrl+C' },
+                      { action: 'ctrl+v', label: 'Ctrl+V' },
+                      { action: 'ctrl+a', label: 'Ctrl+A' },
+                      { action: 'ctrl+z', label: 'Ctrl+Z' },
+                      { action: 'ctrl+shift+esc', label: 'Task Mgr' },
+                      { action: 'alt+f4', label: 'Alt+F4' },
+                    ].map((sc) => (
+                      <button
+                        key={sc.action}
+                        type="button"
+                        disabled={session.viewOnly}
+                        onClick={() => api?.sendKey({ kind: 'combo', action: sc.action })}
+                        className="btn-capsule-outline px-2.5 py-1 font-mono text-[11.5px] font-semibold"
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Exact Aspect-Ratio Full-Screen Landscape Viewport */}
                 <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[var(--bg-canvas)] p-2">
+                  {showStatsOverlay && (
+                    <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-2.5 rounded-full bg-slate-950/75 px-3 py-1 font-mono text-[11px] font-medium text-slate-100 backdrop-blur-xs">
+                      <span className="inline-flex items-center gap-1">
+                        <Monitor className="h-3 w-3 text-sky-400" aria-hidden="true" />
+                        {stats.width > 0 ? `${stats.width}x${stats.height}` : `${session.videoWidth}x${session.videoHeight}`}
+                      </span>
+                      <span>•</span>
+                      <span className="tabular-nums">{stats.fps} FPS</span>
+                      <span>•</span>
+                      <span className="tabular-nums">{session.pingMs ?? '-'} ms</span>
+                      <span>•</span>
+                      <span className="tabular-nums">{stats.bitrateKbps} kbps</span>
+                      <span>•</span>
+                      <span className="text-emerald-400">LAN WSS</span>
+                    </div>
+                  )}
                   <div
                     className="relative flex items-center justify-center"
                     style={{

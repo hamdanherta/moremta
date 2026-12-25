@@ -9,8 +9,11 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class MoremtaWin32 {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")] public static extern bool BlockInput(bool fBlockIt);
   [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
@@ -20,6 +23,14 @@ public class MoremtaWin32 {
   public const uint RIGHTUP = 0x0010;
   public const uint WHEEL = 0x0800;
   public const uint KEYUP = 0x0002;
+  public static void SendCombo(byte[] mods, byte key) {
+    foreach (byte m in mods) keybd_event(m, 0, 0, UIntPtr.Zero);
+    if (key != 0) {
+      keybd_event(key, 0, 0, UIntPtr.Zero);
+      keybd_event(key, 0, KEYUP, UIntPtr.Zero);
+    }
+    for (int i = mods.Length - 1; i >= 0; i--) keybd_event(mods[i], 0, KEYUP, UIntPtr.Zero);
+  }
 }
 "@
 [void][MoremtaWin32]::SetProcessDPIAware()
@@ -39,6 +50,39 @@ while ($true) {
         $x = [int]([double]::Parse($parts[1], [Globalization.CultureInfo]::InvariantCulture) * $w)
         $y = [int]([double]::Parse($parts[2], [Globalization.CultureInfo]::InvariantCulture) * $h)
         [void][MoremtaWin32]::SetCursorPos($x, $y)
+      }
+      "MOVE_REL" {
+        $dx = [int]([double]::Parse($parts[1], [Globalization.CultureInfo]::InvariantCulture))
+        $dy = [int]([double]::Parse($parts[2], [Globalization.CultureInfo]::InvariantCulture))
+        $pt = New-Object MoremtaWin32+POINT
+        if ([MoremtaWin32]::GetCursorPos([ref]$pt)) {
+          $nx = [Math]::Max(0, [Math]::Min($w - 1, $pt.X + $dx))
+          $ny = [Math]::Max(0, [Math]::Min($h - 1, $pt.Y + $dy))
+          [void][MoremtaWin32]::SetCursorPos($nx, $ny)
+        }
+      }
+      "CLICK_LEFT" {
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+      }
+      "DBLCLICK_LEFT" {
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 40
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+      }
+      "CLICK_RIGHT" {
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::RIGHTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::RIGHTUP, 0, 0, 0, [UIntPtr]::Zero)
+      }
+      "SCROLL_CUR" {
+        $d = [int]$parts[1]
+        [MoremtaWin32]::mouse_event([MoremtaWin32]::WHEEL, 0, 0, $d, [UIntPtr]::Zero)
+      }
+      "BLOCK" {
+        $on = ($parts[1] -eq "1")
+        [void][MoremtaWin32]::BlockInput($on)
       }
       "DOWN" {
         $x = [int]([double]::Parse($parts[1], [Globalization.CultureInfo]::InvariantCulture) * $w)
@@ -81,26 +125,36 @@ while ($true) {
       }
       "KEY" {
         switch ($parts[1]) {
-          "back" { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }
-          "escape" { [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }
-          "enter" { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}') }
-          "backspace" { [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}') }
-          "home" {
-            [MoremtaWin32]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
-            [MoremtaWin32]::keybd_event(0x5B, 0, [MoremtaWin32]::KEYUP, [UIntPtr]::Zero)
-          }
-          "volume_up" {
-            [MoremtaWin32]::keybd_event(0xAF, 0, 0, [UIntPtr]::Zero)
-            [MoremtaWin32]::keybd_event(0xAF, 0, [MoremtaWin32]::KEYUP, [UIntPtr]::Zero)
-          }
-          "volume_down" {
-            [MoremtaWin32]::keybd_event(0xAE, 0, 0, [UIntPtr]::Zero)
-            [MoremtaWin32]::keybd_event(0xAE, 0, [MoremtaWin32]::KEYUP, [UIntPtr]::Zero)
-          }
-          "volume_mute" {
-            [MoremtaWin32]::keybd_event(0xAD, 0, 0, [UIntPtr]::Zero)
-            [MoremtaWin32]::keybd_event(0xAD, 0, [MoremtaWin32]::KEYUP, [UIntPtr]::Zero)
-          }
+          "back" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x1B) }
+          "escape" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x1B) }
+          "esc" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x1B) }
+          "tab" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x09) }
+          "enter" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x0D) }
+          "backspace" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x08) }
+          "delete" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x2E) }
+          "up" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x26) }
+          "down" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x28) }
+          "left" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x25) }
+          "right" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x27) }
+          "home" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x5B) }
+          "win" { [MoremtaWin32]::SendCombo([byte[]]@(), 0x5B) }
+          "win+d" { [MoremtaWin32]::SendCombo([byte[]]@(0x5B), 0x44) }
+          "win+e" { [MoremtaWin32]::SendCombo([byte[]]@(0x5B), 0x45) }
+          "win+r" { [MoremtaWin32]::SendCombo([byte[]]@(0x5B), 0x52) }
+          "alt+tab" { [MoremtaWin32]::SendCombo([byte[]]@(0x12), 0x09) }
+          "alt+f4" { [MoremtaWin32]::SendCombo([byte[]]@(0x12), 0x73) }
+          "ctrl+c" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x43) }
+          "ctrl+v" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x56) }
+          "ctrl+x" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x58) }
+          "ctrl+a" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x41) }
+          "ctrl+z" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x5A) }
+          "ctrl+s" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x53) }
+          "ctrl+w" { [MoremtaWin32]::SendCombo([byte[]]@(0x11), 0x57) }
+          "ctrl+shift+esc" { [MoremtaWin32]::SendCombo([byte[]]@(0x11, 0x10), 0x1B) }
+          "task_manager" { [MoremtaWin32]::SendCombo([byte[]]@(0x11, 0x10), 0x1B) }
+          "volume_up" { [MoremtaWin32]::SendCombo([byte[]]@(), 0xAF) }
+          "volume_down" { [MoremtaWin32]::SendCombo([byte[]]@(), 0xAE) }
+          "volume_mute" { [MoremtaWin32]::SendCombo([byte[]]@(), 0xAD) }
           "lock_screen" { rundll32.exe user32.dll,LockWorkStation }
         }
       }
@@ -185,6 +239,34 @@ export class WindowsInputInjector {
     const nx = Math.min(1, Math.max(0, normX)).toFixed(4);
     const ny = Math.min(1, Math.max(0, normY)).toFixed(4);
     this.sendLine(`MOVE ${nx} ${ny}`);
+  }
+
+  performMoveRelative(dx: number, dy: number) {
+    const rx = Math.round(dx);
+    const ry = Math.round(dy);
+    if (rx === 0 && ry === 0) return;
+    this.sendLine(`MOVE_REL ${rx} ${ry}`);
+  }
+
+  performLeftClickCurrent() {
+    this.sendLine('CLICK_LEFT');
+  }
+
+  performDoubleClickCurrent() {
+    this.sendLine('DBLCLICK_LEFT');
+  }
+
+  performRightClickCurrent() {
+    this.sendLine('CLICK_RIGHT');
+  }
+
+  performScrollCurrent(deltaY: number) {
+    const wheelDelta = deltaY >= 0 ? 180 : -180;
+    this.sendLine(`SCROLL_CUR ${wheelDelta}`);
+  }
+
+  setInputLocked(locked: boolean) {
+    this.sendLine(`BLOCK ${locked ? '1' : '0'}`);
   }
 
   performDown(normX: number, normY: number) {

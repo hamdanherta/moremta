@@ -11,7 +11,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;

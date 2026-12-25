@@ -165,6 +165,23 @@ data class VideoControlPayload(
     val action: String,
     val preset: String? = null,
     val targetFps: Int? = null,
+    val monitorIndex: Int? = null,
+)
+
+@Serializable
+data class RemoteMonitorInfo(
+    val index: Int,
+    val name: String,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+@Serializable
+data class MonitorsListPayload(
+    val monitors: List<RemoteMonitorInfo> = emptyList(),
+    val activeIndex: Int = 0,
+    val privacyScreen: Boolean = false,
+    val inputLocked: Boolean = false,
 )
 
 @Serializable

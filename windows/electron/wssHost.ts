@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
-import { desktopCapturer, screen } from 'electron';
+import { BrowserWindow, desktopCapturer, screen } from 'electron';
 import selfsigned from 'selfsigned';
 import WebSocket, { WebSocketServer } from 'ws';
 import { computeSasCode, formatSasCode, generateRandomHex, sha256Hex } from './crypto';
@@ -58,6 +58,10 @@ export class WindowsWssHost {
   private frameSeq = 0;
   private certFp = '';
   private pendingDecision: PendingDecision | null = null;
+  private selectedMonitorIndex = 0;
+  private privacyWindow: BrowserWindow | null = null;
+  private privacyScreenActive = false;
+  private inputLocked = false;
   private readonly inputInjector = new WindowsInputInjector();
   private status: HostServerStatus = {
     running: false,
@@ -214,7 +218,7 @@ export class WindowsWssHost {
               hostId: persisted.deviceId9,
               hostName: persisted.settings.deviceName,
               platform: 'windows',
-              appVersion: '1.1.0',
+              appVersion: '1.4.0',
               serverNonce,
               certFingerprint: this.certFp,
               isTrustedClient: isTrusted,
@@ -325,6 +329,8 @@ export class WindowsWssHost {
             viewOnly: persisted.settings.hostViewOnly,
           });
 
+          this.sendMonitorsState(ws);
+
           this.updateStatus({
             ...this.status,
             connectedClientName: clientName,
@@ -346,10 +352,24 @@ export class WindowsWssHost {
           const action = String(p.action || '');
           const pointers = Array.isArray(p.pointers) ? (p.pointers as Array<{ x?: number; y?: number }>) : [];
           const pt = pointers[0];
+          if (action === 'click_left') {
+            this.inputInjector.performLeftClickCurrent();
+            break;
+          }
+          if (action === 'dblclick_left') {
+            this.inputInjector.performDoubleClickCurrent();
+            break;
+          }
+          if (action === 'click_right') {
+            this.inputInjector.performRightClickCurrent();
+            break;
+          }
           if (!pt) return;
           const x = Number(pt.x) || 0;
           const y = Number(pt.y) || 0;
           if (action === 'move') this.inputInjector.performMove(x, y);
+          else if (action === 'move_rel') this.inputInjector.performMoveRelative(x, y);
+          else if (action === 'scroll_cur') this.inputInjector.performScrollCurrent(y);
           else if (action === 'down') this.inputInjector.performDown(x, y);
           else if (action === 'up') this.inputInjector.performUp(x, y);
           break;
@@ -374,8 +394,39 @@ export class WindowsWssHost {
           const kind = String(p.kind || '');
           if (kind === 'text' && typeof p.text === 'string') {
             this.inputInjector.performText(p.text);
-          } else if ((kind === 'system' || kind === 'key') && typeof p.action === 'string') {
+          } else if ((kind === 'system' || kind === 'key' || kind === 'combo') && typeof p.action === 'string') {
             this.inputInjector.performSystemAction(p.action);
+          }
+          break;
+        }
+
+        case 'video_control': {
+          if (!authenticated) return;
+          const action = String(p.action || '');
+          if (action === 'switch_monitor') {
+            const displays = screen.getAllDisplays();
+            const idx = Math.max(0, Math.min(displays.length - 1, Number(p.monitorIndex) || 0));
+            this.selectedMonitorIndex = idx;
+            const { width, height, fps } = this.getProfileParams(this.store.getState().settings.networkProfile);
+            this.sendJson(ws, 'video_config', {
+              codec: 'h264',
+              format: 'annexb',
+              width,
+              height,
+              rotation: 0,
+              fps,
+              bitrateBps: 2_500_000,
+              preset: this.store.getState().settings.networkProfile,
+            });
+            this.sendMonitorsState(ws);
+            this.startCaptureLoop();
+          } else if (action === 'toggle_privacy_screen') {
+            this.setPrivacyScreen(!this.privacyScreenActive);
+            this.sendMonitorsState(ws);
+          } else if (action === 'toggle_lock_input') {
+            this.inputLocked = !this.inputLocked;
+            this.inputInjector.setInputLocked(this.inputLocked);
+            this.sendMonitorsState(ws);
           }
           break;
         }
@@ -399,8 +450,75 @@ export class WindowsWssHost {
       if (this.activeClient === ws) {
         this.activeClient = null;
         this.stopCaptureLoop();
+        this.cleanupRemoteOverrides();
         this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
       }
+    });
+  }
+
+  private cleanupRemoteOverrides() {
+    if (this.privacyScreenActive) {
+      this.setPrivacyScreen(false);
+    }
+    if (this.inputLocked) {
+      this.inputLocked = false;
+      this.inputInjector.setInputLocked(false);
+    }
+  }
+
+  private setPrivacyScreen(enable: boolean) {
+    this.privacyScreenActive = enable;
+    if (!enable) {
+      if (this.privacyWindow && !this.privacyWindow.isDestroyed()) {
+        this.privacyWindow.close();
+      }
+      this.privacyWindow = null;
+      return;
+    }
+    if (this.privacyWindow && !this.privacyWindow.isDestroyed()) return;
+    const displays = screen.getAllDisplays();
+    const target = displays[this.selectedMonitorIndex] || screen.getPrimaryDisplay();
+    const win = new BrowserWindow({
+      x: target.bounds.x,
+      y: target.bounds.y,
+      width: target.bounds.width,
+      height: target.bounds.height,
+      frame: false,
+      fullscreen: true,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: false,
+      backgroundColor: '#000000',
+      webPreferences: { nodeIntegration: false, contextIsolation: true },
+    });
+    win.setContentProtection(true);
+    win.setIgnoreMouseEvents(true);
+    win.loadURL(
+      'data:text/html;charset=utf-8,' +
+        encodeURIComponent(
+          '<!doctype html><html><body style="margin:0;background:#000;color:#222;display:flex;align-items:flex-end;justify-content:center;height:100vh;font-family:sans-serif;font-size:12px;padding:12px;">Moremta Privacy Screen Active</body></html>',
+        ),
+    );
+    win.on('closed', () => {
+      this.privacyWindow = null;
+      this.privacyScreenActive = false;
+    });
+    this.privacyWindow = win;
+  }
+
+  private sendMonitorsState(ws: WebSocket) {
+    const displays = screen.getAllDisplays();
+    const monitors = displays.map((d, idx) => ({
+      index: idx,
+      name: `Monitor ${idx + 1} (${d.size.width}x${d.size.height})`,
+      width: d.size.width,
+      height: d.size.height,
+    }));
+    this.sendJson(ws, 'monitors_list', {
+      monitors,
+      activeIndex: Math.min(this.selectedMonitorIndex, Math.max(0, monitors.length - 1)),
+      privacyScreen: this.privacyScreenActive,
+      inputLocked: this.inputLocked,
     });
   }
 
@@ -418,7 +536,9 @@ export class WindowsWssHost {
   }
 
   private getProfileParams(profile: NetworkSmoothProfile): { width: number; height: number; fps: number; jpegQuality: number } {
-    const primary = screen.getPrimaryDisplay().size;
+    const displays = screen.getAllDisplays();
+    const chosen = displays[this.selectedMonitorIndex] || screen.getPrimaryDisplay();
+    const primary = chosen.size;
     const aspect = primary.width > 0 && primary.height > 0 ? primary.width / primary.height : 16 / 9;
     const makeDims = (maxW: number) => {
       const w = Math.min(maxW, primary.width || maxW);
@@ -453,9 +573,9 @@ export class WindowsWssHost {
           types: ['screen'],
           thumbnailSize: { width, height },
         });
-        const first = sources[0];
-        if (!first) return;
-        const jpegBuf = first.thumbnail.toJPEG(jpegQuality);
+        const chosen = sources[this.selectedMonitorIndex] || sources[0];
+        if (!chosen) return;
+        const jpegBuf = chosen.thumbnail.toJPEG(jpegQuality);
         if (jpegBuf.length === 0) return;
 
         const packet = Buffer.allocUnsafe(VIDEO_HEADER_SIZE + jpegBuf.length);

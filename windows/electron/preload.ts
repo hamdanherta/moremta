@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '1.3.0',
+  appVersion: '1.4.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -31,7 +31,7 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
   sendGesture: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-gesture', payload),
   sendTouch: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-touch', payload),
   sendKey: (payload: Record<string, unknown>) => ipcRenderer.send('moremta:input-key', payload),
-  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number }) =>
+  sendVideoControl: (payload: { action: string; preset?: string; targetFps?: number; monitorIndex?: number }) =>
     ipcRenderer.send('moremta:video-control', payload),
 
   sendClipboard: () => ipcRenderer.invoke('moremta:clipboard-send'),
