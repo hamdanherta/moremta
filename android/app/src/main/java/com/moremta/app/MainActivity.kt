@@ -30,11 +30,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -47,6 +49,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.LightMode
@@ -118,7 +122,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -615,6 +623,7 @@ private fun MoremtaMainApp(
                         onSwitchMonitor = { remoteClient.switchMonitor(it) },
                         onTogglePrivacy = { remoteClient.togglePrivacyScreen() },
                         onToggleLockInput = { remoteClient.toggleLockInput() },
+                        onSendChat = { remoteClient.sendChat(it) },
                         onDisconnect = { remoteClient.disconnect() },
                     )
 
@@ -1081,6 +1090,7 @@ private fun ControllerMonochromeScreen(
     onSwitchMonitor: (Int) -> Unit,
     onTogglePrivacy: () -> Unit,
     onToggleLockInput: () -> Unit,
+    onSendChat: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
     var targetIdDraft by remember { mutableStateOf("") }
@@ -1088,6 +1098,8 @@ private fun ControllerMonochromeScreen(
     var rememberDevice by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
     var showKeyboardDialog by remember { mutableStateOf(false) }
+    var showChatDialog by remember { mutableStateOf(false) }
+    var chatDraft by remember { mutableStateOf("") }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val ctx = LocalContext.current
 
@@ -1097,6 +1109,9 @@ private fun ControllerMonochromeScreen(
         var useTrackpadMode by remember(isWindowsTarget) { mutableStateOf(isWindowsTarget) }
         var zoomScale by remember { mutableFloatStateOf(1f) }
         var showStatsOverlay by remember { mutableStateOf(true) }
+        // Posisi kursor virtual 0..1 agar SELALU terlihat di layar HP dan 100% sinkron dengan kursor Windows
+        var cursorNormX by remember { mutableFloatStateOf(0.5f) }
+        var cursorNormY by remember { mutableFloatStateOf(0.5f) }
 
         // Otomatis masuk mode Landscape penuh saat menampilkan layar perangkat yang dikontrol
         DisposableEffect(Unit) {
@@ -1106,6 +1121,79 @@ private fun ControllerMonochromeScreen(
             onDispose {
                 activity?.requestedOrientation = prevOrientation
             }
+        }
+
+        if (showChatDialog) {
+            AlertDialog(
+                onDismissRequest = { showChatDialog = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                title = { Text("Chat • ${controllerState.hostName}", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (controllerState.chatMessages.isEmpty()) {
+                                Text(
+                                    text = if (isEn) "No messages yet." else "Belum ada pesan.",
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                controllerState.chatMessages.forEach { msg ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = if (msg.fromMe) Arrangement.End else Arrangement.Start,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (msg.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                        ) {
+                                            Text(
+                                                text = msg.text,
+                                                color = if (msg.fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 12.5.sp,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = chatDraft,
+                                onValueChange = { chatDraft = it },
+                                placeholder = { Text(if (isEn) "Write message..." else "Tulis pesan...") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                shape = RoundedCornerShape(999.dp),
+                                onClick = {
+                                    if (chatDraft.isNotBlank()) {
+                                        onSendChat(chatDraft)
+                                        chatDraft = ""
+                                    }
+                                },
+                            ) { Text(if (isEn) "Send" else "Kirim") }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showChatDialog = false }) {
+                        Text(if (isEn) "Close" else "Tutup")
+                    }
+                },
+            )
         }
 
         if (showKeyboardDialog) {
@@ -1195,16 +1283,18 @@ private fun ControllerMonochromeScreen(
             fallbackAspect
         }
 
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black),
+                .background(Color.Black)
+                .navigationBarsPadding()
+                .displayCutoutPadding(),
         ) {
-            // Area Layar Penuh Landscape
+            // Area Layar Penuh Landscape di bagian atas/utama
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight(),
+                    .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 // Box tepat seukuran rasio layar remote agar koordinat sentuh & kursor PC akurat 1:1
@@ -1217,10 +1307,12 @@ private fun ControllerMonochromeScreen(
                             detectTapGestures(
                                 onTap = { pos ->
                                     if (useTrackpadMode && isWindowsTarget) {
-                                        onTouch(InputTouchPayload("click_left"))
+                                        onGesture(InputGesturePayload("tap", cursorNormX, cursorNormY, durationMs = 40L))
                                     } else if (viewSize.width > 0 && viewSize.height > 0) {
                                         val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
                                         val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        cursorNormX = nx
+                                        cursorNormY = ny
                                         if (isWindowsTarget) {
                                             onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, nx, ny))))
                                         }
@@ -1229,20 +1321,25 @@ private fun ControllerMonochromeScreen(
                                 },
                                 onDoubleTap = { pos ->
                                     if (useTrackpadMode && isWindowsTarget) {
+                                        onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, cursorNormX, cursorNormY))))
                                         onTouch(InputTouchPayload("dblclick_left"))
                                     } else if (viewSize.width > 0 && viewSize.height > 0) {
                                         val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
                                         val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        cursorNormX = nx
+                                        cursorNormY = ny
                                         onGesture(InputGesturePayload("tap", nx, ny, durationMs = 40L))
                                         onGesture(InputGesturePayload("tap", nx, ny, durationMs = 40L))
                                     }
                                 },
                                 onLongPress = { pos ->
                                     if (useTrackpadMode && isWindowsTarget) {
-                                        onTouch(InputTouchPayload("click_right"))
+                                        onGesture(InputGesturePayload("long_press", cursorNormX, cursorNormY, durationMs = 650L))
                                     } else if (viewSize.width > 0 && viewSize.height > 0) {
                                         val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
                                         val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        cursorNormX = nx
+                                        cursorNormY = ny
                                         onGesture(InputGesturePayload("long_press", nx, ny, durationMs = 650L))
                                     }
                                 },
@@ -1252,47 +1349,44 @@ private fun ControllerMonochromeScreen(
                             var start = Offset.Zero
                             var end = Offset.Zero
                             var lastMoveMs = 0L
-                            var accDx = 0f
-                            var accDy = 0f
                             detectDragGestures(
                                 onDragStart = { pos ->
                                     start = pos
                                     end = pos
-                                    accDx = 0f
-                                    accDy = 0f
                                     lastMoveMs = System.currentTimeMillis()
                                     if (!useTrackpadMode && viewSize.width > 0 && viewSize.height > 0) {
                                         val nx = (pos.x / viewSize.width).coerceIn(0f, 1f)
                                         val ny = (pos.y / viewSize.height).coerceIn(0f, 1f)
+                                        cursorNormX = nx
+                                        cursorNormY = ny
                                         onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, nx, ny))))
                                     }
                                 },
                                 onDrag = { change, dragAmount ->
                                     end = change.position
                                     val now = System.currentTimeMillis()
-                                    if (useTrackpadMode && isWindowsTarget) {
-                                        accDx += dragAmount.x * 1.75f
-                                        accDy += dragAmount.y * 1.75f
+                                    if (useTrackpadMode && isWindowsTarget && viewSize.width > 0 && viewSize.height > 0) {
+                                        // Gerakkan kursor virtual secara mulus relatif + sinkron 1:1 ke kursor Windows
+                                        cursorNormX = (cursorNormX + (dragAmount.x * 1.45f) / viewSize.width).coerceIn(0f, 1f)
+                                        cursorNormY = (cursorNormY + (dragAmount.y * 1.45f) / viewSize.height).coerceIn(0f, 1f)
                                         if (now - lastMoveMs >= 20L) {
                                             lastMoveMs = now
-                                            onTouch(InputTouchPayload("move_rel", 0, listOf(TouchPointer(0, accDx, accDy))))
-                                            accDx = 0f
-                                            accDy = 0f
+                                            onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, cursorNormX, cursorNormY))))
                                         }
                                     } else if (viewSize.width > 0 && viewSize.height > 0) {
+                                        val nx = (end.x / viewSize.width).coerceIn(0f, 1f)
+                                        val ny = (end.y / viewSize.height).coerceIn(0f, 1f)
+                                        cursorNormX = nx
+                                        cursorNormY = ny
                                         if (now - lastMoveMs >= 24L) {
                                             lastMoveMs = now
-                                            val nx = (end.x / viewSize.width).coerceIn(0f, 1f)
-                                            val ny = (end.y / viewSize.height).coerceIn(0f, 1f)
                                             onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, nx, ny))))
                                         }
                                     }
                                 },
                                 onDragEnd = {
                                     if (useTrackpadMode && isWindowsTarget) {
-                                        if (accDx != 0f || accDy != 0f) {
-                                            onTouch(InputTouchPayload("move_rel", 0, listOf(TouchPointer(0, accDx, accDy))))
-                                        }
+                                        onTouch(InputTouchPayload("move", 0, listOf(TouchPointer(0, cursorNormX, cursorNormY))))
                                     } else if (!isWindowsTarget && viewSize.width > 0 && viewSize.height > 0) {
                                         onGesture(
                                             InputGesturePayload(
@@ -1331,6 +1425,30 @@ private fun ControllerMonochromeScreen(
                             },
                         )
                     }
+
+                    // Kursor Mouse Virtual yang selalu terlihat tajam di layar HP saat mengontrol PC Windows
+                    if (isWindowsTarget) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = cursorNormX * size.width
+                            val cy = cursorNormY * size.height
+                            val arrow = Path().apply {
+                                moveTo(cx, cy)
+                                lineTo(cx, cy + 28f)
+                                lineTo(cx + 8f, cy + 21f)
+                                lineTo(cx + 14f, cy + 31f)
+                                lineTo(cx + 18f, cy + 29f)
+                                lineTo(cx + 12f, cy + 19f)
+                                lineTo(cx + 21f, cy + 19f)
+                                close()
+                            }
+                            drawPath(
+                                path = arrow,
+                                color = Color.White,
+                                style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                            drawPath(path = arrow, color = Color(0xFF0B57D0))
+                        }
+                    }
                 }
 
                 // Live Stats Overlay & Multi-Monitor / Zoom Pill di kiri atas layar landscape
@@ -1340,7 +1458,7 @@ private fun ControllerMonochromeScreen(
                         color = Color.Black.copy(alpha = 0.68f),
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(10.dp),
+                            .padding(8.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1392,70 +1510,40 @@ private fun ControllerMonochromeScreen(
                         }
                     }
                 }
-
-                // Pill Klik Kiri / Kanan / Scroll cepat saat Mode Trackpad aktif pada Windows PC
-                if (useTrackpadMode && isWindowsTarget) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.68f),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "L-Klik",
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable { onTouch(InputTouchPayload("click_left")) },
-                            )
-                            Text(
-                                text = "R-Klik",
-                                color = Color(0xFF93C5FD),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.clickable { onTouch(InputTouchPayload("click_right")) },
-                            )
-                            Text(
-                                text = "▲",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                modifier = Modifier.clickable { onTouch(InputTouchPayload("scroll_cur", 0, listOf(TouchPointer(0, 0f, 1f)))) },
-                            )
-                            Text(
-                                text = "▼",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                modifier = Modifier.clickable { onTouch(InputTouchPayload("scroll_cur", 0, listOf(TouchPointer(0, 0f, -1f)))) },
-                            )
-                        }
-                    }
-                }
             }
 
-            // Bilah Navigasi Vertikal Ramping di sisi kanan (tetap bisa navigasi saat full-screen landscape)
+            // Bilah Navigasi Horizontal di BAWAH (aman di atas navbar Android, tidak pernah ketutupan!)
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                shadowElevation = 6.dp,
                 modifier = Modifier
-                    .width(56.dp)
-                    .fillMaxHeight(),
+                    .fillMaxWidth()
+                    .height(50.dp),
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceEvenly,
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(onClick = onDisconnect) {
-                        Icon(Icons.Default.Close, contentDescription = "Putus", tint = MaterialTheme.colorScheme.error)
+                    // Tombol Putus Merah Jelas di sisi kiri (0ms instant disconnect!)
+                    Button(
+                        onClick = onDisconnect,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Putus", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isEn) "Stop" else "Putus", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
+
                     IconButton(onClick = { useTrackpadMode = !useTrackpadMode }) {
                         Icon(
                             if (useTrackpadMode) Icons.Default.Mouse else Icons.Default.TouchApp,
@@ -1463,8 +1551,46 @@ private fun ControllerMonochromeScreen(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
+
+                    if (isWindowsTarget) {
+                        OutlinedButton(
+                            onClick = { onGesture(InputGesturePayload("tap", cursorNormX, cursorNormY, durationMs = 40L)) },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) { Text("L-Klik", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+
+                        OutlinedButton(
+                            onClick = { onGesture(InputGesturePayload("long_press", cursorNormX, cursorNormY, durationMs = 650L)) },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) { Text("R-Klik", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+
+                        OutlinedButton(
+                            onClick = { onTouch(InputTouchPayload("scroll_cur", 0, listOf(TouchPointer(0, 0f, 1f)))) },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) { Text("▲", fontSize = 11.5.sp) }
+
+                        OutlinedButton(
+                            onClick = { onTouch(InputTouchPayload("scroll_cur", 0, listOf(TouchPointer(0, 0f, -1f)))) },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) { Text("▼", fontSize = 11.5.sp) }
+                    }
+
                     IconButton(onClick = { showKeyboardDialog = true }) {
                         Icon(Icons.Default.Keyboard, contentDescription = "Keyboard & Shortcut")
+                    }
+                    IconButton(onClick = { showChatDialog = true }) {
+                        Icon(
+                            Icons.Default.Forum,
+                            contentDescription = "Chat",
+                            tint = if (controllerState.chatMessages.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
                     }
                     if (isWindowsTarget) {
                         IconButton(onClick = onTogglePrivacy) {

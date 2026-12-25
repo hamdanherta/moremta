@@ -46,6 +46,8 @@ export interface WindowsAppSettings {
   hostPasswordEnabled: boolean;
   hostPasswordAutoApprove: boolean;
   hostViewOnly: boolean;
+  lockAfterSession: boolean;
+  preventSleepWhileHosting: boolean;
   // 3. Tampilan & Video / Kelancaran
   videoPreset: 'default' | 'balanced' | 'data_saver';
   networkProfile: NetworkSmoothProfile;
@@ -59,6 +61,7 @@ export interface WindowsAppSettings {
   enableMdns: boolean;
   enableUdpFallback: boolean;
   autoReconnect: boolean;
+  signalingServerUrl: string;
   // 6. Transfer File
   downloadDir: string;
   autoAcceptFilesFromTrusted: boolean;
@@ -107,6 +110,8 @@ export class WindowsStore {
         hostPasswordEnabled: false,
         hostPasswordAutoApprove: true,
         hostViewOnly: false,
+        lockAfterSession: false,
+        preventSleepWhileHosting: true,
         videoPreset: 'balanced',
         networkProfile: 'lan_smooth',
         showPerformanceMetrics: true,
@@ -117,6 +122,7 @@ export class WindowsStore {
         enableMdns: true,
         enableUdpFallback: true,
         autoReconnect: true,
+        signalingServerUrl: '',
         downloadDir: downloads || path.join(userDataDir, 'downloads'),
         autoAcceptFilesFromTrusted: false,
       },

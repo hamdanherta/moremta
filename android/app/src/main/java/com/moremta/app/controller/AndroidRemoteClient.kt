@@ -15,6 +15,7 @@ import com.moremta.app.protocol.AuthChallengePayload
 import com.moremta.app.protocol.AuthRejectPayload
 import com.moremta.app.protocol.AuthRequestPayload
 import com.moremta.app.protocol.BinaryFrameCodec
+import com.moremta.app.protocol.ChatMessagePayload
 import com.moremta.app.protocol.ClipboardSyncPayload
 import com.moremta.app.protocol.ErrorPayload
 import com.moremta.app.protocol.HelloAckPayload
@@ -55,7 +56,9 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
@@ -66,6 +69,14 @@ enum class ControllerConnStatus {
     CONNECTED,
     ERROR,
 }
+
+data class RemoteChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val sender: String,
+    val text: String,
+    val ts: Long = System.currentTimeMillis(),
+    val fromMe: Boolean,
+)
 
 data class ControllerSessionState(
     val status: ControllerConnStatus = ControllerConnStatus.IDLE,
@@ -91,6 +102,7 @@ data class ControllerSessionState(
     val activeMonitorIndex: Int = 0,
     val privacyScreen: Boolean = false,
     val inputLocked: Boolean = false,
+    val chatMessages: List<RemoteChatMessage> = emptyList(),
     val statusMessage: String = "Pilih perangkat di LAN atau masukkan IP/ID.",
     val errorMessage: String? = null,
     val emergencyBitmap: Bitmap? = null,
@@ -117,6 +129,7 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
     private var pingSeq: Long = 0L
     private var fpsFrameCount: Int = 0
     private var fpsWindowStartMs: Long = 0L
+    private val isDecodingFrame = AtomicBoolean(false)
 
     fun attachSurface(surface: Surface?) {
         renderSurface = surface
@@ -303,16 +316,34 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "toggle_lock_input")))
     }
 
+    fun sendChat(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _state.value.status != ControllerConnStatus.CONNECTED) return
+        val sender = store.state.value.settings.deviceName
+        val ts = System.currentTimeMillis()
+        sendJson("chat_message", ProtocolJson.encodeToJsonElement(ChatMessagePayload(sender = sender, text = trimmed, ts = ts)))
+        _state.update { st ->
+            st.copy(
+                chatMessages = (st.chatMessages + RemoteChatMessage(sender = sender, text = trimmed, ts = ts, fromMe = true)).takeLast(100),
+            )
+        }
+    }
+
     fun disconnect(reason: String = "USER_DISCONNECTED") {
+        // Update UI IMMEDIATELY (0ms delay!) so Close button reacts instantaneously
+        if (reason != "RECONNECTING") {
+            _state.value = ControllerSessionState(status = ControllerConnStatus.IDLE, statusMessage = "Terputus.")
+        }
         pingJob?.cancel()
         pingJob = null
-        runCatching {
-            webSocket?.close(1000, reason)
-        }
+        val ws = webSocket
         webSocket = null
-        stopDecoder()
-        if (reason != "RECONNECTING") {
-            _state.update { ControllerSessionState(statusMessage = "Terputus.") }
+        scope.launch {
+            runCatching {
+                ws?.close(1000, reason)
+                ws?.cancel()
+            }
+            stopDecoder()
         }
     }
 
@@ -445,6 +476,26 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                 _state.update { it.copy(pingMs = rtt) }
             }
 
+            "chat_message" -> {
+                val cm = runCatching { ProtocolJson.decodeFromJsonElement<ChatMessagePayload>(env.payload) }.getOrNull() ?: return
+                if (cm.text.isNotBlank()) {
+                    _state.update { st ->
+                        st.copy(
+                            chatMessages = (st.chatMessages + RemoteChatMessage(
+                                sender = cm.sender.ifBlank { st.hostName },
+                                text = cm.text,
+                                ts = if (cm.ts > 0L) cm.ts else System.currentTimeMillis(),
+                                fromMe = false,
+                            )).takeLast(100),
+                        )
+                    }
+                }
+            }
+
+            "disconnect" -> {
+                disconnect("HOST_DISCONNECTED")
+            }
+
             "error" -> {
                 val err = runCatching { ProtocolJson.decodeFromJsonElement<ErrorPayload>(env.payload) }.getOrNull() ?: return
                 _state.update { it.copy(errorMessage = "${err.code}: ${err.message}") }
@@ -465,9 +516,17 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
             _state.update { it.copy(rxFps = fps) }
         }
         if (packet.isEmergencyJpeg) {
-            val bmp = BitmapFactory.decodeByteArray(packet.payload, 0, packet.payload.size)
-            if (bmp != null) {
-                _state.update { it.copy(emergencyBitmap = bmp) }
+            if (!isDecodingFrame.compareAndSet(false, true)) return
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                val bmp = BitmapFactory.decodeByteArray(packet.payload, 0, packet.payload.size, opts)
+                if (bmp != null) {
+                    _state.update { it.copy(emergencyBitmap = bmp) }
+                }
+            } finally {
+                isDecodingFrame.set(false)
             }
             return
         }

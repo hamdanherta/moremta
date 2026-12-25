@@ -44,6 +44,14 @@ export interface TransferUiRecord {
   errorMessage?: string;
 }
 
+export interface ChatMessageRecord {
+  id: string;
+  sender: string;
+  text: string;
+  ts: number;
+  fromMe: boolean;
+}
+
 export interface SessionSnapshot {
   status: 'idle' | 'connecting' | 'awaiting_auth' | 'connected' | 'reconnecting' | 'error';
   targetIp: string;
@@ -56,6 +64,7 @@ export interface SessionSnapshot {
   activeMonitorIndex: number;
   privacyScreen: boolean;
   inputLocked: boolean;
+  chatMessages: ChatMessageRecord[];
   certFingerprint: string;
   sasCode: string;
   requireSas: boolean;
@@ -310,9 +319,29 @@ export class MoremtaWssClient {
     this.sendControl('input_key', payload);
   }
 
-  sendVideoControl(action: string, preset?: string, targetFps?: number) {
+  sendVideoControl(action: string, preset?: string, targetFps?: number, monitorIndex?: number) {
     if (this.snapshot.status !== 'connected') return;
-    this.sendControl('video_control', { action, ...(preset ? { preset } : {}), ...(targetFps ? { targetFps } : {}) });
+    this.sendControl('video_control', {
+      action,
+      ...(preset ? { preset } : {}),
+      ...(targetFps ? { targetFps } : {}),
+      ...(monitorIndex !== undefined ? { monitorIndex } : {}),
+    });
+  }
+
+  sendChat(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || this.snapshot.status !== 'connected') return;
+    const sender = this.store.getState().settings.deviceName || 'Windows PC';
+    const ts = Date.now();
+    this.sendControl('chat_message', { sender, text: trimmed, ts });
+    this.updateSnapshot({
+      ...this.snapshot,
+      chatMessages: [
+        ...this.snapshot.chatMessages.slice(-99),
+        { id: crypto.randomUUID(), sender, text: trimmed, ts, fromMe: true },
+      ],
+    });
   }
 
   sendClipboard(text: string) {
@@ -407,36 +436,44 @@ export class MoremtaWssClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.controlWs && this.controlWs.readyState === WebSocket.OPEN) {
-      this.sendControl('disconnect', { reason: 'USER_DISCONNECTED' });
-    }
-    this.closeSocketsOnly();
+    const ws = this.controlWs;
+    // Update UI IMMEDIATELY (0ms delay!) before socket teardown
     this.updateSnapshot({
       ...this.createIdleSnapshot(),
       transfers: this.snapshot.transfers,
       statusText: 'Terputus oleh pengguna.',
     });
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify(createEnvelope('disconnect', { reason: 'USER_DISCONNECTED' })));
+      } catch {
+        // ignore
+      }
+    }
+    this.closeSocketsOnly();
   }
 
   private closeSocketsOnly() {
     this.stopPing();
     if (this.controlWs) {
+      const ws = this.controlWs;
+      this.controlWs = null;
       try {
-        this.controlWs.removeAllListeners();
-        this.controlWs.close();
+        ws.removeAllListeners();
+        ws.terminate();
       } catch {
         // ignore
       }
-      this.controlWs = null;
     }
     if (this.fileWs) {
+      const fws = this.fileWs;
+      this.fileWs = null;
       try {
-        this.fileWs.removeAllListeners();
-        this.fileWs.close();
+        fws.removeAllListeners();
+        fws.terminate();
       } catch {
         // ignore
       }
-      this.fileWs = null;
     }
   }
 
@@ -513,6 +550,26 @@ export class MoremtaWssClient {
           privacyScreen: Boolean(p.privacyScreen),
           inputLocked: Boolean(p.inputLocked),
         });
+        break;
+      }
+
+      case 'chat_message': {
+        const text = String(p.text || '').trim();
+        if (text) {
+          this.updateSnapshot({
+            ...this.snapshot,
+            chatMessages: [
+              ...this.snapshot.chatMessages.slice(-99),
+              {
+                id: crypto.randomUUID(),
+                sender: String(p.sender || this.snapshot.hostName || 'Remote'),
+                text,
+                ts: Number(p.ts) || Date.now(),
+                fromMe: false,
+              },
+            ],
+          });
+        }
         break;
       }
 
@@ -883,6 +940,7 @@ export class MoremtaWssClient {
       activeMonitorIndex: 0,
       privacyScreen: false,
       inputLocked: false,
+      chatMessages: [],
       certFingerprint: '',
       sasCode: '',
       requireSas: false,

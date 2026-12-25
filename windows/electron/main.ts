@@ -11,7 +11,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -130,8 +130,23 @@ function registerIpc() {
     return { ok: true, persisted: next };
   });
 
-  ipcMain.handle('moremta:host-respond-auth', (_e, accept: boolean) => {
-    wssHost.respondPendingAuth(accept);
+  ipcMain.handle(
+    'moremta:host-respond-auth',
+    (_e, acceptOrPayload: boolean | { accept: boolean; allowInput?: boolean; allowClipboard?: boolean }) => {
+      if (typeof acceptOrPayload === 'boolean') {
+        wssHost.respondPendingAuth(acceptOrPayload);
+      } else {
+        wssHost.respondPendingAuth(
+          Boolean(acceptOrPayload.accept),
+          acceptOrPayload.allowInput !== false,
+          acceptOrPayload.allowClipboard !== false,
+        );
+      }
+      return true;
+    },
+  );
+  ipcMain.handle('moremta:host-send-chat', (_e, text: string) => {
+    wssHost.sendChat(text);
     return true;
   });
 
@@ -215,8 +230,15 @@ function registerIpc() {
   ipcMain.on('moremta:input-gesture', (_e, payload) => wssClient.sendGesture(payload));
   ipcMain.on('moremta:input-touch', (_e, payload) => wssClient.sendTouch(payload));
   ipcMain.on('moremta:input-key', (_e, payload) => wssClient.sendKey(payload));
-  ipcMain.on('moremta:video-control', (_e, payload: { action: string; preset?: string; targetFps?: number }) => {
-    wssClient.sendVideoControl(payload.action, payload.preset, payload.targetFps);
+  ipcMain.on(
+    'moremta:video-control',
+    (_e, payload: { action: string; preset?: string; targetFps?: number; monitorIndex?: number }) => {
+      wssClient.sendVideoControl(payload.action, payload.preset, payload.targetFps, payload.monitorIndex);
+    },
+  );
+  ipcMain.handle('moremta:chat-send', (_e, text: string) => {
+    wssClient.sendChat(text);
+    return true;
   });
 
   ipcMain.handle('moremta:clipboard-send', () => {

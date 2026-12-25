@@ -9,6 +9,7 @@ import {
   Keyboard,
   Lock,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Monitor,
   MonitorSmartphone,
@@ -71,6 +72,7 @@ interface SessionSnapshot {
   activeMonitorIndex: number;
   privacyScreen: boolean;
   inputLocked: boolean;
+  chatMessages: Array<{ id: string; sender: string; text: string; ts: number; fromMe: boolean }>;
   certFingerprint: string;
   sasCode: string;
   requireSas: boolean;
@@ -111,6 +113,8 @@ interface AppSettings {
   hostPasswordEnabled: boolean;
   hostPasswordAutoApprove: boolean;
   hostViewOnly: boolean;
+  lockAfterSession?: boolean;
+  preventSleepWhileHosting?: boolean;
   videoPreset: 'default' | 'balanced' | 'data_saver';
   networkProfile: 'lan_smooth' | 'balanced' | 'cross_network';
   showPerformanceMetrics: boolean;
@@ -121,6 +125,7 @@ interface AppSettings {
   enableMdns: boolean;
   enableUdpFallback: boolean;
   autoReconnect: boolean;
+  signalingServerUrl?: string;
   downloadDir: string;
   autoAcceptFilesFromTrusted: boolean;
 }
@@ -139,6 +144,7 @@ interface HostServerStatus {
     sasCode: string;
     requireSas: boolean;
   } | null;
+  chatMessages?: Array<{ id: string; sender: string; text: string; ts: number; fromMe: boolean }>;
 }
 
 interface GitHubUpdateResult {
@@ -197,7 +203,9 @@ interface MoremtaDesktopApi {
   regenerateId: () => Promise<PersistedState>;
   setHostPassword: (password: string) => Promise<{ ok: boolean; persisted?: PersistedState; error?: string }>;
   clearHostPassword: () => Promise<{ ok: boolean; persisted?: PersistedState }>;
-  hostRespondAuth: (accept: boolean) => Promise<boolean>;
+  hostRespondAuth: (payload: boolean | { accept: boolean; allowInput?: boolean; allowClipboard?: boolean }) => Promise<boolean>;
+  hostSendChat: (text: string) => Promise<boolean>;
+  sendChat: (text: string) => Promise<boolean>;
   hostDisconnectClient: () => Promise<boolean>;
   checkUpdate: () => Promise<GitHubUpdateResult>;
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
@@ -298,6 +306,7 @@ export default function App() {
     activeMonitorIndex: 0,
     privacyScreen: false,
     inputLocked: false,
+    chatMessages: [],
     certFingerprint: '',
     sasCode: '',
     requireSas: false,
@@ -334,6 +343,10 @@ export default function App() {
   const [showSidebarInRemote, setShowSidebarInRemote] = useState(false);
   const [showStatsOverlay, setShowStatsOverlay] = useState(true);
   const [showShortcutsBar, setShowShortcutsBar] = useState(false);
+  const [showChatPanel, setShowChatPanel] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
+  const [acceptAllowInput, setAcceptAllowInput] = useState(true);
+  const [acceptAllowClipboard, setAcceptAllowClipboard] = useState(true);
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const lastMoveSentRef = useRef<number>(0);
   const [diagResult, setDiagResult] = useState<{
@@ -1192,6 +1205,17 @@ export default function App() {
                     )}
                     <button
                       type="button"
+                      onClick={() => setShowChatPanel((v) => !v)}
+                      title="Chat 2 Arah"
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                        showChatPanel ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                      }`}
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Chat{session.chatMessages.length > 0 ? ` (${session.chatMessages.length})` : ''}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShowStatsOverlay((v) => !v)}
                       title="Stats Overlay"
                       className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
@@ -1320,6 +1344,66 @@ export default function App() {
                       <span className="tabular-nums">{stats.bitrateKbps} kbps</span>
                       <span>•</span>
                       <span className="text-emerald-400">LAN WSS</span>
+                    </div>
+                  )}
+
+                  {showChatPanel && (
+                    <div className="workspace-panel absolute bottom-3 right-3 z-30 flex h-72 w-80 flex-col border border-[var(--border-hairline)] p-3 shadow-2xl">
+                      <div className="mb-2 flex items-center justify-between border-b border-[var(--border-row)] pb-1.5">
+                        <span className="text-[12.5px] font-bold text-[var(--ink-primary)]">
+                          Chat • {session.hostName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowChatPanel(false)}
+                          className="text-[11.5px] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        >
+                          Tutup
+                        </button>
+                      </div>
+                      <div className="airy-scroll flex-1 space-y-2 overflow-y-auto pr-1 text-[12.5px]">
+                        {session.chatMessages.length === 0 ? (
+                          <p className="py-8 text-center text-[12px] text-[var(--ink-muted)]">Belum ada pesan.</p>
+                        ) : (
+                          session.chatMessages.map((m) => (
+                            <div
+                              key={m.id}
+                              className={`flex flex-col ${m.fromMe ? 'items-end' : 'items-start'}`}
+                            >
+                              <div
+                                className={`max-w-[85%] rounded-2xl px-3 py-1.5 ${
+                                  m.fromMe
+                                    ? 'bg-[var(--accent)] text-white'
+                                    : 'bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
+                                }`}
+                              >
+                                {m.text}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <form
+                        className="mt-2 flex gap-1.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (chatDraft.trim()) {
+                            api?.sendChat(chatDraft.trim());
+                            setChatDraft('');
+                          }
+                        }}
+                      >
+                        <input
+                          type="text"
+                          value={chatDraft}
+                          onChange={(e) => setChatDraft(e.target.value)}
+                          placeholder="Tulis pesan..."
+                          className="flex-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1 text-[12px]"
+                        />
+                        <button type="submit" className="btn-capsule-primary px-3 py-1 text-[12px] font-semibold">
+                          Kirim
+                        </button>
+                      </form>
                     </div>
                   )}
                   <div
@@ -2191,17 +2275,44 @@ export default function App() {
                 </div>
               </div>
             )}
+            <div className="space-y-2 rounded-2xl bg-[var(--bg-canvas)] p-3 text-[13px]">
+              <div className="text-[11.5px] font-semibold text-[var(--ink-muted)]">
+                {isEn ? 'Session Permissions' : 'Izin Sesi Ini'}
+              </div>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={acceptAllowInput}
+                  onChange={(e) => setAcceptAllowInput(e.target.checked)}
+                />
+                <span>{isEn ? 'Allow mouse & keyboard control' : 'Izinkan kontrol mouse & keyboard'}</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={acceptAllowClipboard}
+                  onChange={(e) => setAcceptAllowClipboard(e.target.checked)}
+                />
+                <span>{isEn ? 'Allow clipboard sync' : 'Izinkan sinkronisasi clipboard'}</span>
+              </label>
+            </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => api?.hostRespondAuth(false)}
+                onClick={() => api?.hostRespondAuth({ accept: false })}
                 className="btn-capsule-outline px-4 py-2 text-[13px]"
               >
                 {isEn ? 'Decline' : 'Tolak'}
               </button>
               <button
                 type="button"
-                onClick={() => api?.hostRespondAuth(true)}
+                onClick={() =>
+                  api?.hostRespondAuth({
+                    accept: true,
+                    allowInput: acceptAllowInput,
+                    allowClipboard: acceptAllowClipboard,
+                  })
+                }
                 className="btn-capsule-primary px-5 py-2 text-[13px] font-semibold"
               >
                 {isEn ? 'Accept' : 'Terima'}

@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '1.4.0',
+  appVersion: '1.5.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -12,7 +12,10 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
   regenerateId: () => ipcRenderer.invoke('moremta:regenerate-id'),
   setHostPassword: (password: string) => ipcRenderer.invoke('moremta:set-host-password', password),
   clearHostPassword: () => ipcRenderer.invoke('moremta:clear-host-password'),
-  hostRespondAuth: (accept: boolean) => ipcRenderer.invoke('moremta:host-respond-auth', accept),
+  hostRespondAuth: (payload: boolean | { accept: boolean; allowInput?: boolean; allowClipboard?: boolean }) =>
+    ipcRenderer.invoke('moremta:host-respond-auth', payload),
+  hostSendChat: (text: string) => ipcRenderer.invoke('moremta:host-send-chat', text),
+  sendChat: (text: string) => ipcRenderer.invoke('moremta:chat-send', text),
   hostDisconnectClient: () => ipcRenderer.invoke('moremta:host-disconnect-client'),
   checkUpdate: () => ipcRenderer.invoke('moremta:check-update'),
   downloadUpdate: (url: string, fileName: string) => ipcRenderer.invoke('moremta:download-update', { url, fileName }),

@@ -238,6 +238,13 @@ data class ClipboardSyncPayload(
     val text: String,
 )
 
+@Serializable
+data class ChatMessagePayload(
+    val sender: String = "",
+    val text: String = "",
+    val ts: Long = 0L,
+)
+
 // --- File Transfer ---
 
 @Serializable

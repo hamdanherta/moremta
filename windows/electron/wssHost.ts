@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
-import { BrowserWindow, desktopCapturer, screen } from 'electron';
+import { BrowserWindow, desktopCapturer, powerSaveBlocker, screen } from 'electron';
 import selfsigned from 'selfsigned';
 import WebSocket, { WebSocketServer } from 'ws';
 import { computeSasCode, formatSasCode, generateRandomHex, sha256Hex } from './crypto';
@@ -27,6 +27,14 @@ export interface IncomingHostAuthPrompt {
   requireSas: boolean;
 }
 
+export interface HostChatMessage {
+  id: string;
+  sender: string;
+  text: string;
+  ts: number;
+  fromMe: boolean;
+}
+
 export interface HostServerStatus {
   running: boolean;
   port: number;
@@ -34,10 +42,11 @@ export interface HostServerStatus {
   connectedClientName: string | null;
   connectedClientIp: string | null;
   pendingAuth: IncomingHostAuthPrompt | null;
+  chatMessages: HostChatMessage[];
 }
 
 interface PendingDecision {
-  resolve: (accepted: boolean) => void;
+  resolve: (decision: { accepted: boolean; allowInput: boolean; allowClipboard: boolean }) => void;
   timer: NodeJS.Timeout;
 }
 
@@ -55,6 +64,10 @@ export class WindowsWssHost {
   private activeClient: WebSocket | null = null;
   private captureTimer: NodeJS.Timeout | null = null;
   private isCapturingFrame = false;
+  private captureRunning = false;
+  private powerBlockerId: number | null = null;
+  private sessionAllowInput = true;
+  private sessionAllowClipboard = true;
   private frameSeq = 0;
   private certFp = '';
   private pendingDecision: PendingDecision | null = null;
@@ -70,6 +83,7 @@ export class WindowsWssHost {
     connectedClientName: null,
     connectedClientIp: null,
     pendingAuth: null,
+    chatMessages: [],
   };
 
   constructor(
@@ -129,23 +143,53 @@ export class WindowsWssHost {
     this.wss = wss;
   }
 
-  respondPendingAuth(accept: boolean) {
+  respondPendingAuth(accept: boolean, allowInput = true, allowClipboard = true) {
     if (!this.pendingDecision) return;
     const dec = this.pendingDecision;
     this.pendingDecision = null;
     clearTimeout(dec.timer);
     this.updateStatus({ ...this.status, pendingAuth: null });
-    dec.resolve(accept);
+    dec.resolve({ accepted: accept, allowInput, allowClipboard });
+  }
+
+  sendChat(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed || !this.activeClient || this.activeClient.readyState !== WebSocket.OPEN) return;
+    const sender = this.store.getState().settings.deviceName || 'Windows PC';
+    const ts = Date.now();
+    this.sendJson(this.activeClient, 'chat_message', { sender, text: trimmed, ts });
+    this.updateStatus({
+      ...this.status,
+      chatMessages: [
+        ...this.status.chatMessages.slice(-99),
+        { id: crypto.randomUUID(), sender, text: trimmed, ts, fromMe: true },
+      ],
+    });
   }
 
   disconnectActiveClient() {
-    if (this.activeClient && this.activeClient.readyState === WebSocket.OPEN) {
-      this.sendJson(this.activeClient, 'disconnect', { reason: 'HOST_DISCONNECTED' });
-      this.activeClient.close(1000, 'Host disconnected');
-    }
-    this.stopCaptureLoop();
+    const client = this.activeClient;
     this.activeClient = null;
+    this.stopCaptureLoop();
+    this.cleanupRemoteOverrides();
     this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
+    if (client) {
+      try {
+        if (client.readyState === WebSocket.OPEN) {
+          this.sendJson(client, 'disconnect', { reason: 'HOST_DISCONNECTED' });
+        }
+        client.removeAllListeners();
+        setTimeout(() => {
+          try {
+            client.terminate();
+          } catch {
+            // ignore
+          }
+        }, 30);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   stop() {
@@ -218,7 +262,7 @@ export class WindowsWssHost {
               hostId: persisted.deviceId9,
               hostName: persisted.settings.deviceName,
               platform: 'windows',
-              appVersion: '1.4.0',
+              appVersion: '1.5.0',
               serverNonce,
               certFingerprint: this.certFp,
               isTrustedClient: isTrusted,
@@ -243,6 +287,8 @@ export class WindowsWssHost {
           const remember = Boolean(p.rememberDevice);
           const persisted = this.store.getState();
           let approved = false;
+          let allowInput = !persisted.settings.hostViewOnly;
+          let allowClipboard = true;
           let rejectReason = 'USER_REJECTED';
 
           if (mode === 'password') {
@@ -252,11 +298,10 @@ export class WindowsWssHost {
               this.sendJson(ws, 'auth_reject', { reason: 'INVALID_PASSWORD', retryAfterSeconds: 0 }, env.id);
               return;
             }
-            // Password benar! Jika hostPasswordAutoApprove aktif, langsung masuk tanpa popup Terima/Tolak!
             if (persisted.settings.hostPasswordAutoApprove) {
               approved = true;
             } else {
-              approved = await this.requestUserApproval({
+              const dec = await this.requestUserApproval({
                 clientId,
                 clientName,
                 clientIp: cleanIp,
@@ -264,9 +309,12 @@ export class WindowsWssHost {
                 sasCode,
                 requireSas: !this.store.isClientTrusted(clientId),
               });
+              approved = dec.accepted;
+              allowInput = dec.allowInput && !persisted.settings.hostViewOnly;
+              allowClipboard = dec.allowClipboard;
             }
           } else {
-            approved = await this.requestUserApproval({
+            const dec = await this.requestUserApproval({
               clientId,
               clientName,
               clientIp: cleanIp,
@@ -274,6 +322,9 @@ export class WindowsWssHost {
               sasCode,
               requireSas: !this.store.isClientTrusted(clientId),
             });
+            approved = dec.accepted;
+            allowInput = dec.allowInput && !persisted.settings.hostViewOnly;
+            allowClipboard = dec.allowClipboard;
           }
 
           if (!approved) {
@@ -284,6 +335,8 @@ export class WindowsWssHost {
 
           authenticated = true;
           this.activeClient = ws;
+          this.sessionAllowInput = allowInput;
+          this.sessionAllowClipboard = allowClipboard;
           if (remember && clientId) {
             this.store.trustClient(clientId, clientName, clientPlatform);
           }
@@ -297,12 +350,12 @@ export class WindowsWssHost {
             {
               sessionId: crypto.randomUUID(),
               fileTransferToken: fileToken,
-              viewOnly: persisted.settings.hostViewOnly,
+              viewOnly: !allowInput,
               trusted: true,
               capabilities: {
-                touch: !persisted.settings.hostViewOnly,
-                keyboard: !persisted.settings.hostViewOnly,
-                clipboard: true,
+                touch: allowInput,
+                keyboard: allowInput,
+                clipboard: allowClipboard,
                 fileTransfer: false,
                 emergencyScreenshot: true,
               },
@@ -338,6 +391,9 @@ export class WindowsWssHost {
           });
 
           this.inputInjector.warmup();
+          if (persisted.settings.preventSleepWhileHosting && this.powerBlockerId === null) {
+            this.powerBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+          }
           this.startCaptureLoop();
           break;
         }
@@ -348,7 +404,7 @@ export class WindowsWssHost {
         }
 
         case 'input_touch': {
-          if (!authenticated || this.store.getState().settings.hostViewOnly) return;
+          if (!authenticated || !this.sessionAllowInput || this.store.getState().settings.hostViewOnly) return;
           const action = String(p.action || '');
           const pointers = Array.isArray(p.pointers) ? (p.pointers as Array<{ x?: number; y?: number }>) : [];
           const pt = pointers[0];
@@ -432,15 +488,36 @@ export class WindowsWssHost {
         }
 
         case 'clipboard_sync': {
-          if (!authenticated) return;
+          if (!authenticated || !this.sessionAllowClipboard) return;
           if (typeof p.text === 'string') {
             this.onClipboardFromRemote(p.text);
           }
           break;
         }
 
+        case 'chat_message': {
+          if (!authenticated) return;
+          const text = String(p.text || '').trim();
+          if (text) {
+            this.updateStatus({
+              ...this.status,
+              chatMessages: [
+                ...this.status.chatMessages.slice(-99),
+                {
+                  id: crypto.randomUUID(),
+                  sender: String(p.sender || clientName),
+                  text,
+                  ts: Number(p.ts) || Date.now(),
+                  fromMe: false,
+                },
+              ],
+            });
+          }
+          break;
+        }
+
         case 'disconnect': {
-          ws.close(1000, 'Client disconnected');
+          ws.terminate();
           break;
         }
       }
@@ -451,6 +528,9 @@ export class WindowsWssHost {
         this.activeClient = null;
         this.stopCaptureLoop();
         this.cleanupRemoteOverrides();
+        if (this.store.getState().settings.lockAfterSession) {
+          this.inputInjector.performSystemAction('lock_screen');
+        }
         this.updateStatus({ ...this.status, connectedClientName: null, connectedClientIp: null });
       }
     });
@@ -463,6 +543,16 @@ export class WindowsWssHost {
     if (this.inputLocked) {
       this.inputLocked = false;
       this.inputInjector.setInputLocked(false);
+    }
+    if (this.powerBlockerId !== null) {
+      try {
+        if (powerSaveBlocker.isStarted(this.powerBlockerId)) {
+          powerSaveBlocker.stop(this.powerBlockerId);
+        }
+      } catch {
+        // ignore
+      }
+      this.powerBlockerId = null;
     }
   }
 
@@ -522,13 +612,15 @@ export class WindowsWssHost {
     });
   }
 
-  private requestUserApproval(prompt: IncomingHostAuthPrompt): Promise<boolean> {
+  private requestUserApproval(
+    prompt: IncomingHostAuthPrompt,
+  ): Promise<{ accepted: boolean; allowInput: boolean; allowClipboard: boolean }> {
     this.respondPendingAuth(false);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingDecision = null;
         this.updateStatus({ ...this.status, pendingAuth: null });
-        resolve(false);
+        resolve({ accepted: false, allowInput: false, allowClipboard: false });
       }, 60_000);
       this.pendingDecision = { resolve, timer };
       this.updateStatus({ ...this.status, pendingAuth: prompt });
@@ -546,60 +638,72 @@ export class WindowsWssHost {
       return { width: w, height: h };
     };
     if (profile === 'lan_smooth') {
-      return { ...makeDims(1280), fps: 60, jpegQuality: 76 };
+      return { ...makeDims(1280), fps: 24, jpegQuality: 70 };
     }
     if (profile === 'cross_network') {
-      return { ...makeDims(800), fps: 12, jpegQuality: 52 };
+      return { ...makeDims(800), fps: 10, jpegQuality: 50 };
     }
-    return { ...makeDims(1024), fps: 30, jpegQuality: 68 };
+    return { ...makeDims(1024), fps: 16, jpegQuality: 64 };
   }
 
   private startCaptureLoop() {
     this.stopCaptureLoop();
     const profile = this.store.getState().settings.networkProfile;
     const { width, height, fps, jpegQuality } = this.getProfileParams(profile);
-    const intervalMs = Math.max(16, Math.round(1000 / fps));
+    const intervalMs = Math.max(38, Math.round(1000 / fps));
+    this.captureRunning = true;
 
-    this.captureTimer = setInterval(async () => {
+    const tick = async () => {
+      if (!this.captureRunning) return;
       const client = this.activeClient;
       if (!client || client.readyState !== WebSocket.OPEN) {
         this.stopCaptureLoop();
         return;
       }
-      if (this.isCapturingFrame || client.bufferedAmount > 512 * 1024) return;
-      this.isCapturingFrame = true;
-      try {
-        const sources = await desktopCapturer.getSources({
-          types: ['screen'],
-          thumbnailSize: { width, height },
-        });
-        const chosen = sources[this.selectedMonitorIndex] || sources[0];
-        if (!chosen) return;
-        const jpegBuf = chosen.thumbnail.toJPEG(jpegQuality);
-        if (jpegBuf.length === 0) return;
-
-        const packet = Buffer.allocUnsafe(VIDEO_HEADER_SIZE + jpegBuf.length);
-        packet.writeUInt8(BINARY_TYPE_VIDEO, 0);
-        packet.writeUInt8(FLAG_KEYFRAME | FLAG_EMERGENCY_JPEG, 1);
-        packet.writeUInt32BE(this.frameSeq++, 2);
-        packet.writeBigUInt64BE(BigInt(Date.now()) * 1000n, 6);
-        packet.writeUInt32BE(jpegBuf.length, 14);
-        jpegBuf.copy(packet, VIDEO_HEADER_SIZE);
-
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(packet);
+      const started = Date.now();
+      if (!this.isCapturingFrame && client.bufferedAmount < 256 * 1024) {
+        this.isCapturingFrame = true;
+        try {
+          const sources = await desktopCapturer.getSources({
+            types: ['screen'],
+            thumbnailSize: { width, height },
+          });
+          if (this.captureRunning && this.activeClient === client && client.readyState === WebSocket.OPEN) {
+            const chosen = sources[this.selectedMonitorIndex] || sources[0];
+            if (chosen) {
+              const jpegBuf = chosen.thumbnail.toJPEG(jpegQuality);
+              if (jpegBuf.length > 0) {
+                const packet = Buffer.allocUnsafe(VIDEO_HEADER_SIZE + jpegBuf.length);
+                packet.writeUInt8(BINARY_TYPE_VIDEO, 0);
+                packet.writeUInt8(FLAG_KEYFRAME | FLAG_EMERGENCY_JPEG, 1);
+                packet.writeUInt32BE(this.frameSeq++, 2);
+                packet.writeBigUInt64BE(BigInt(Date.now()) * 1000n, 6);
+                packet.writeUInt32BE(jpegBuf.length, 14);
+                jpegBuf.copy(packet, VIDEO_HEADER_SIZE);
+                client.send(packet);
+              }
+            }
+          }
+        } catch {
+          // ignore transient capture errors
+        } finally {
+          this.isCapturingFrame = false;
         }
-      } catch {
-        // ignore transient capture errors
-      } finally {
-        this.isCapturingFrame = false;
       }
-    }, intervalMs);
+      if (this.captureRunning) {
+        const elapsed = Date.now() - started;
+        const nextDelay = Math.max(12, intervalMs - elapsed);
+        this.captureTimer = setTimeout(tick, nextDelay);
+      }
+    };
+
+    this.captureTimer = setTimeout(tick, 10);
   }
 
   private stopCaptureLoop() {
+    this.captureRunning = false;
     if (this.captureTimer) {
-      clearInterval(this.captureTimer);
+      clearTimeout(this.captureTimer);
       this.captureTimer = null;
     }
     this.isCapturingFrame = false;
