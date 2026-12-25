@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import QRCode from 'qrcode';
 import { parseQrUri } from './crypto';
 import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
 import { WindowsStore } from './store';
@@ -11,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 let mainWindow: BrowserWindow | null = null;
 let savedNormalBounds: Electron.Rectangle | null = null;
@@ -66,7 +67,7 @@ function createWindow() {
     height: 840,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#F6F8FC',
+    backgroundColor: '#0E131C',
     title: 'Moremta — Controller Desktop',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -382,6 +383,23 @@ function registerIpc() {
     clipboard.writeText(text);
     return { ok: true, text };
   });
+
+  ipcMain.handle('moremta:generate-host-qr', async () => {
+    const st = store.getState();
+    const ip = getPrimaryLocalIpv4();
+    const fp = wssHost.getCertFingerprint() || '0'.repeat(64);
+    const params = new URLSearchParams({
+      v: '1',
+      id: st.deviceId9,
+      ip,
+      port: String(st.settings.defaultPort || 47800),
+      fp,
+      name: st.settings.deviceName || os.hostname() || 'Windows PC',
+    });
+    const uri = `moremta://connect?${params.toString()}`;
+    const dataUrl = await QRCode.toDataURL(uri, { width: 280, margin: 2 });
+    return { uri, dataUrl };
+  });
 }
 
 function syncHostAdvertisement() {
@@ -422,9 +440,22 @@ app.whenReady().then(() => {
     (hostStatus) => {
       mainWindow?.webContents.send('moremta:host-status-update', hostStatus);
       syncHostAdvertisement();
-      if (hostStatus.pendingAuth && mainWindow) {
-        mainWindow.show();
-        mainWindow.focus();
+      if (hostStatus.pendingAuth) {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          createWindow();
+        }
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.setAlwaysOnTop(true, 'screen-saver');
+          mainWindow.focus();
+          mainWindow.flashFrame(true);
+          setTimeout(() => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.setAlwaysOnTop(false);
+            }
+          }, 1800);
+        }
       }
     },
     (text) => {
@@ -443,6 +474,13 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow();
   setupTray();
+  if (app.isPackaged) {
+    try {
+      app.setLoginItemSettings({ openAtLogin: true });
+    } catch {
+      // ignore
+    }
+  }
   wssHost.start();
   syncHostAdvertisement();
   discovery.start();

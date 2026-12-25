@@ -1,9 +1,15 @@
 package com.moremta.app.capture
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.hardware.display.DisplayManager
+import androidx.core.app.NotificationCompat
+import com.moremta.app.MainActivity
 import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Environment
@@ -127,10 +133,12 @@ object HostSessionManager {
 
                         override fun onPendingAuthRequest(prompt: PendingAuthPrompt) {
                             HostRuntimeState.update { it.copy(pendingAuth = prompt) }
+                            bringAppToFrontForPrompt(ctx, "Permintaan Kontrol Masuk", "${prompt.clientName} ingin mengontrol perangkat ini.")
                         }
 
                         override fun onAuthPromptDismissed() {
                             HostRuntimeState.update { it.copy(pendingAuth = null) }
+                            dismissIncomingNotification(ctx)
                         }
 
                         override fun onPendingFileOffer(prompt: PendingFileOfferPrompt) {
@@ -157,9 +165,12 @@ object HostSessionManager {
                                     connectedClientName = clientName,
                                     connectedClientIp = clientIp,
                                     needsAutoScreenCapture = needCapture,
-                                    statusMessage = "Terhubung aman (WSS) dengan $clientName ($clientIp)",
+                                    statusMessage = "Terhubung aman dengan $clientName",
                                     errorMessage = null,
                                 )
+                            }
+                            if (needCapture) {
+                                bringAppToFrontForPrompt(ctx, "Koneksi Password Diterima", "$clientName terhubung otomatis — ketuk untuk mulai berbagi layar.")
                             }
                         }
 
@@ -489,6 +500,55 @@ object HostSessionManager {
                 }
                 delay(1100L)
             }
+        }
+    }
+
+    private const val INCOMING_CHANNEL_ID = "moremta_incoming_req"
+    private const val INCOMING_NOTIF_ID = 47811
+
+    private fun bringAppToFrontForPrompt(ctx: Context, title: String, body: String) {
+        val intent = Intent(ctx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        val pi = PendingIntent.getActivity(
+            ctx,
+            47811,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        runCatching {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    INCOMING_CHANNEL_ID,
+                    "Permintaan Kontrol Masuk",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Menampilkan permintaan kontrol masuk otomatis"
+                }
+                nm?.createNotificationChannel(ch)
+            }
+            val notif = NotificationCompat.Builder(ctx, INCOMING_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .setFullScreenIntent(pi, true)
+                .build()
+            nm?.notify(INCOMING_NOTIF_ID, notif)
+        }
+        mainHandler.post {
+            runCatching { ctx.startActivity(intent) }
+        }
+    }
+
+    private fun dismissIncomingNotification(ctx: Context) {
+        runCatching {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm?.cancel(INCOMING_NOTIF_ID)
         }
     }
 

@@ -49,7 +49,7 @@ data class AppSettings(
     // 1. Umum
     val deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" },
     val language: String = "id", // "id" | "en"
-    val theme: String = "light", // "light" | "dark" | "system"
+    val theme: String = "dark", // "light" | "dark" | "system"
     val keepScreenOnStandby: Boolean = true,
     // 2. Keamanan
     val requireAcceptReject: Boolean = true,

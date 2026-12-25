@@ -76,6 +76,8 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mouse
@@ -132,14 +134,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.moremta.app.capture.HostForegroundService
 import com.moremta.app.capture.HostRuntimeState
 import com.moremta.app.capture.HostRuntimeUiState
@@ -341,7 +348,7 @@ private fun MoremtaMainApp(
     }
 
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 1) {
+        if (selectedTab == 0 || selectedTab == 1) {
             discoveryScanner.startScanning(
                 senderId = appState.deviceId9,
                 enableMdns = appState.settings.enableMdns,
@@ -570,6 +577,7 @@ private fun MoremtaMainApp(
                     0 -> HostMonochromeScreen(
                         appState = appState,
                         hostState = hostState,
+                        discoveredDevices = discoveredDevices,
                         a11yActive = a11yActive,
                         isEn = isEn,
                         isDarkTheme = isDarkTheme,
@@ -594,6 +602,10 @@ private fun MoremtaMainApp(
                             ).show()
                         },
                         onPickFileToSend = { filePickerLauncher.launch("*/*") },
+                        onQuickConnectDevice = { dev ->
+                            selectedTab = 1
+                            remoteClient.connect(dev.ip, dev.port, "id", dev.id, null)
+                        },
                     )
 
                     1 -> ControllerMonochromeScreen(
@@ -715,6 +727,7 @@ private fun TactileCard(
 private fun HostMonochromeScreen(
     appState: PersistedAppState,
     hostState: HostRuntimeUiState,
+    discoveredDevices: List<DiscoveredDevice>,
     a11yActive: Boolean,
     isEn: Boolean,
     isDarkTheme: Boolean,
@@ -726,6 +739,7 @@ private fun HostMonochromeScreen(
     onOpenA11y: () -> Unit,
     onSendClipboard: () -> Unit,
     onPickFileToSend: () -> Unit,
+    onQuickConnectDevice: (DiscoveredDevice) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -927,89 +941,109 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Main Session Control Card
-        TactileCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = if (isEn) "Connection Session" else "Sesi Koneksi",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = hostState.statusMessage,
-                    fontSize = 13.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "IP ${hostState.localIp.ifBlank { "-" }}:${appState.settings.tcpPort}",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                hostState.errorMessage?.let {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = it,
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
+        // Active Host Session Card (hanya muncul saat benar-benar sedang berbagi layar atau ada error — tidak ada IP blablabla!)
+        if (hostState.isRunning || hostState.errorMessage != null) {
+            TactileCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = if (isEn) "Active Session" else "Sesi Aktif",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = hostState.statusMessage,
+                        fontSize = 13.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    hostState.errorMessage?.let {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = it,
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
                     }
-                }
-
-                if (hostState.isRunning) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "${hostState.videoResolution} • ${hostState.videoPreset} • ${hostState.framesSent} frame",
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "Input: ${hostState.lastTapSummary}",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            hostState.lastClipboardNotice?.let {
-                                Text(text = it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+                    if (hostState.isRunning) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = onSendClipboard,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Clipboard", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onPickFileToSend,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (isEn) "Send File" else "Kirim File", maxLines = 1, softWrap = false)
                             }
                         }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = onSendClipboard,
+                        Button(
+                            onClick = onStopHost,
                             shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
                         ) {
-                            Text(if (isEn) "Clipboard" else "Clipboard", maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onPickFileToSend,
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(if (isEn) "Send File" else "Kirim File", maxLines = 1, softWrap = false)
+                            Text(if (isEn) "Stop Screen Share" else "Hentikan Berbagi Layar", fontWeight = FontWeight.SemiBold)
                         }
                     }
+                }
+            }
+        }
 
-                    Button(
-                        onClick = onStopHost,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
+        // Daftar Perangkat di Wi-Fi Lokal langsung di Dasbor Android!
+        val otherDashDevices = discoveredDevices.filter { it.id != appState.deviceId9 }
+        Text(
+            text = if (isEn) "Devices on Local Wi-Fi (${otherDashDevices.size})" else "Daftar Perangkat di Wi-Fi Lokal (${otherDashDevices.size})",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (otherDashDevices.isEmpty()) {
+            TactileCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (isEn) "Auto-detecting other devices on the same Wi-Fi..." else "Mendeteksi otomatis perangkat lain di Wi-Fi yang sama...",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        } else {
+            otherDashDevices.forEach { dev ->
+                TactileCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(if (isEn) "Stop Screen Share" else "Hentikan Berbagi Layar", fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            SquircleIcon(Icons.Default.PhoneAndroid)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(dev.name, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
+                                Text(
+                                    "ID ${CryptoUtils.formatDeviceId9(dev.id)}",
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Button(
+                            enabled = !dev.busy,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            onClick = { onQuickConnectDevice(dev) },
+                        ) {
+                            Text(if (dev.busy) (if (isEn) "Busy" else "Sibuk") else (if (isEn) "Connect" else "Sambung"), fontSize = 12.5.sp)
+                        }
                     }
                 }
             }
@@ -1062,6 +1096,7 @@ private fun ControllerMonochromeScreen(
 ) {
     var targetIdDraft by remember { mutableStateOf("") }
     var authPassword by remember { mutableStateOf("") }
+    var showAuthPassword by remember { mutableStateOf(false) }
     var rememberDevice by remember { mutableStateOf(true) }
     var textInput by remember { mutableStateOf("") }
     var showKeyboardDialog by remember { mutableStateOf(false) }
@@ -1069,23 +1104,29 @@ private fun ControllerMonochromeScreen(
     var chatDraft by remember { mutableStateOf("") }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val ctx = LocalContext.current
+    val currentView = LocalView.current
 
     if (controllerState.status == ControllerConnStatus.CONNECTED) {
         val isWindowsTarget = controllerState.hostPlatform.equals("win32", ignoreCase = true) ||
             controllerState.hostPlatform.equals("windows", ignoreCase = true)
         var useTrackpadMode by remember(isWindowsTarget) { mutableStateOf(isWindowsTarget) }
         var zoomScale by remember { mutableFloatStateOf(1f) }
+        var showBottomBar by remember { mutableStateOf(true) }
         val showStatsOverlay = showStatsOverlaySetting
         // Posisi kursor virtual 0..1 agar SELALU terlihat di layar HP dan 100% sinkron dengan kursor Windows
         var cursorNormX by remember { mutableFloatStateOf(0.5f) }
         var cursorNormY by remember { mutableFloatStateOf(0.5f) }
 
-        // Otomatis masuk mode Landscape penuh saat menampilkan layar perangkat yang dikontrol
+        // Otomatis masuk mode Landscape penuh + sembunyikan Status Bar / Sinyal Bar HP agar layar PC tidak tertimpa!
         DisposableEffect(Unit) {
             val activity = ctx as? Activity
             val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            val insetsController = activity?.window?.let { WindowCompat.getInsetsController(it, currentView) }
+            insetsController?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController?.hide(WindowInsetsCompat.Type.systemBars())
             onDispose {
+                insetsController?.show(WindowInsetsCompat.Type.systemBars())
                 activity?.requestedOrientation = prevOrientation
             }
         }
@@ -1477,9 +1518,35 @@ private fun ControllerMonochromeScreen(
                         }
                     }
                 }
+                // Pill mini untuk menampilkan kembali bilah bawah saat disembunyikan
+                if (!showBottomBar) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 8.dp)
+                            .clickable { showBottomBar = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.KeyboardArrowUp,
+                                contentDescription = "Tampilkan Menu",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text("Menu", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
 
-            // Bilah Navigasi Horizontal di BAWAH (aman di atas navbar Android, tidak pernah ketutupan!)
+            // Bilah Navigasi Horizontal di BAWAH (bisa di-hide agar layar 100% penuh!)
+            if (showBottomBar) {
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 shadowElevation = 6.dp,
@@ -1495,6 +1562,10 @@ private fun ControllerMonochromeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    // Tombol Hide Bottom Bar
+                    IconButton(onClick = { showBottomBar = false }) {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Sembunyikan Bar")
+                    }
                     // Tombol Putus Merah Jelas di sisi kiri (0ms instant disconnect!)
                     Button(
                         onClick = onDisconnect,
@@ -1599,6 +1670,7 @@ private fun ControllerMonochromeScreen(
                     }
                 }
             }
+            }
         }
         return
     }
@@ -1662,7 +1734,15 @@ private fun ControllerMonochromeScreen(
                             value = authPassword,
                             onValueChange = { authPassword = it },
                             label = { Text("Password Host") },
-                            visualTransformation = PasswordVisualTransformation(),
+                            visualTransformation = if (showAuthPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showAuthPassword = !showAuthPassword }) {
+                                    Icon(
+                                        if (showAuthPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showAuthPassword) "Sembunyikan" else "Lihat",
+                                    )
+                                }
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -1908,35 +1988,6 @@ private fun FilesAndHistoryMonochromeScreen(
         } else {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (isEn) "Trusted Controllers" else "Controller Tepercaya", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    if (appState.trustedClients.isEmpty()) {
-                        Text(if (isEn) "None" else "Belum ada.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        appState.trustedClients.forEach { c ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(c.clientName, fontWeight = FontWeight.Medium)
-                                TextButton(onClick = { onRevokeClient(c.clientId) }) { Text(if (isEn) "Revoke" else "Cabut", color = MaterialTheme.colorScheme.error) }
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                    Text(if (isEn) "Trusted Hosts (TOFU)" else "Host Tepercaya (TOFU)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    if (appState.trustedHosts.isEmpty()) {
-                        Text(if (isEn) "None" else "Belum ada.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        appState.trustedHosts.forEach { h ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(h.hostName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { onQuickConnect(h.lastIp, h.port) }) { Text(if (isEn) "Connect" else "Sambung") }
-                                TextButton(onClick = { onRevokeHost(h.hostUuid) }) { Text(if (isEn) "Revoke" else "Cabut", color = MaterialTheme.colorScheme.error) }
-                            }
-                        }
-                    }
-                }
-            }
-
-            TactileCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (isEn) "Session History" else "Riwayat Sesi", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         if (appState.history.isNotEmpty()) {
@@ -1977,6 +2028,7 @@ private fun SettingsMonochromeScreen(
     var nameDraft by remember(s.deviceName) { mutableStateOf(s.deviceName) }
     var folderDraft by remember(s.downloadSubfolder) { mutableStateOf(s.downloadSubfolder) }
     var newPassword by remember { mutableStateOf("") }
+    var showNewPassword by remember { mutableStateOf(false) }
     var hasPwd by remember { mutableStateOf(passwordStore.hasPassword()) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
@@ -2073,7 +2125,15 @@ private fun SettingsMonochromeScreen(
                 value = newPassword,
                 onValueChange = { newPassword = it },
                 label = { Text(if (isEn) "Password (min 8 chars)" else "Password Host (min 8 karakter)") },
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showNewPassword = !showNewPassword }) {
+                        Icon(
+                            if (showNewPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showNewPassword) "Sembunyikan" else "Lihat",
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

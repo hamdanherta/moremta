@@ -3,6 +3,7 @@ import {
   Activity,
   Camera,
   Clipboard,
+  Eye,
   EyeOff,
   FolderOpen,
   History,
@@ -15,10 +16,10 @@ import {
   Moon,
   PictureInPicture2,
   Pin,
+  QrCode,
   Search,
   Send,
   Settings,
-  ShieldCheck,
   Smartphone,
   Sun,
   Upload,
@@ -245,6 +246,7 @@ interface MoremtaDesktopApi {
   }>;
   configureFirewall: () => Promise<{ ok: boolean; error?: string }>;
   exportLogs: () => Promise<{ ok: boolean; text: string }>;
+  generateHostQr: () => Promise<{ uri: string; dataUrl: string }>;
   onSessionUpdate: (cb: (snap: SessionSnapshot) => void) => () => void;
   onDiscoveryUpdate: (cb: (devices: DiscoveredDevice[]) => void) => () => void;
   onVideoPacket: (cb: (bytes: Uint8Array) => void) => () => void;
@@ -288,6 +290,9 @@ export default function App() {
     pendingAuth: null,
   });
   const [hostPasswordDraft, setHostPasswordDraft] = useState('');
+  const [showHostPassword, setShowHostPassword] = useState(false);
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
@@ -378,7 +383,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    const theme = persisted?.settings.theme ?? 'light';
+    const theme = persisted?.settings.theme ?? 'dark';
     const root = document.documentElement;
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     const dark = theme === 'dark' || (theme === 'system' && prefersDark);
@@ -923,20 +928,22 @@ export default function App() {
           <div className="flex flex-1 flex-col gap-5">
             {session.status !== 'connected' ? (
               <>
-                {/* Action Toolbar Row */}
-                <div className="flex items-center justify-between">
-                  <h2 className="text-[16px] font-semibold text-[var(--accent)]">
-                    {isEn ? 'Quick Overview' : 'Ringkasan Koneksi'}
-                  </h2>
-                </div>
-
-                {/* Panel 1: 4-Column Category Summary Tiles (ONLY 1 active tile in --accent) */}
-                <section className="workspace-panel p-5">
-                  <h3 className="mb-4 text-[16px] font-semibold text-[var(--ink-primary)]">
-                    {isEn ? 'Quick Actions' : 'Akses Cepat'}
-                  </h3>
-                  <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-                    {/* 1 Active Featured Tile (--accent fill): ID PC Ini (langsung tampil di beranda dasbor!) */}
+                {/* Panel 1: Hero Kartu ID Perangkat Ini + Tombol QR Code (mirip dasbor Android, tanpa kartu berulang) */}
+                <section className="workspace-tile-active flex flex-wrap items-center justify-between gap-4 p-5">
+                  <div className="flex items-center gap-4">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white/15 text-white">
+                      <Smartphone className="h-6 w-6" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <div className="text-[12px] font-medium uppercase tracking-wide opacity-80">
+                        {isEn ? 'This PC 9-Digit ID' : 'ID 9 Digit Perangkat Ini'}
+                      </div>
+                      <div className="tabular-nums mt-0.5 font-mono text-[26px] font-bold tracking-tight">
+                        {persisted ? formatId9(persisted.deviceId9) : '---'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -945,92 +952,30 @@ export default function App() {
                           showToast(`ID PC disalin: ${formatId9(persisted.deviceId9)}`);
                         }
                       }}
-                      className="workspace-tile-active flex flex-col justify-between p-4 text-left"
+                      className="rounded-full bg-white px-4 py-2 text-[12.5px] font-semibold text-[var(--accent)] transition-transform active:scale-95"
                     >
-                      <div className="mb-4 flex items-center justify-between">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[var(--accent)]">
-                          <Smartphone className="h-5 w-5" aria-hidden="true" />
-                        </div>
-                        <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-semibold">
-                          {isEn ? 'Copy ID' : 'Salin ID'}
-                        </span>
-                      </div>
-                      <div>
-                        <div className="text-[11.5px] opacity-85">
-                          {isEn ? 'This PC ID' : 'ID PC Ini'}
-                        </div>
-                        <div className="tabular-nums mt-0.5 font-mono text-[16px] font-bold tracking-tight">
-                          {persisted ? formatId9(persisted.deviceId9) : '---'}
-                        </div>
-                      </div>
+                      {isEn ? 'Copy ID' : 'Salin ID'}
                     </button>
-
-                    {/* Sibling White Tile 2 */}
                     <button
                       type="button"
-                      onClick={() => api?.scanLan()}
-                      className="workspace-tile flex flex-col justify-between p-4 text-left"
+                      onClick={async () => {
+                        const qr = await api?.generateHostQr();
+                        if (qr) setQrModalData(qr);
+                      }}
+                      className="flex items-center gap-1.5 rounded-full bg-white/20 px-4 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-white/30"
                     >
-                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Wifi className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                          {isEn ? 'LAN Devices' : 'Perangkat LAN'}
-                        </div>
-                        <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                          {devices.length} {isEn ? 'online' : 'ditemukan'}
-                        </div>
-                      </div>
-                    </button>
-
-                    {/* Sibling White Tile 3 */}
-                    <button
-                      type="button"
-                      onClick={() => setTab('history')}
-                      className="workspace-tile flex flex-col justify-between p-4 text-left"
-                    >
-                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <ShieldCheck className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                          {isEn ? 'Trusted Hosts' : 'Tepercaya'}
-                        </div>
-                        <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                          {persisted?.trustedHosts.length ?? 0} {isEn ? 'devices' : 'perangkat'}
-                        </div>
-                      </div>
-                    </button>
-
-                    {/* Sibling White Tile 4 */}
-                    <button
-                      type="button"
-                      onClick={() => setTab('files')}
-                      className="workspace-tile flex flex-col justify-between p-4 text-left"
-                    >
-                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent)]">
-                        <Upload className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                      <div>
-                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                          {isEn ? 'File Transfers' : 'Transfer File'}
-                        </div>
-                        <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
-                          {session.transfers.length} {isEn ? 'items' : 'berkas'}
-                        </div>
-                      </div>
+                      <QrCode className="h-4 w-4" aria-hidden="true" />
+                      <span>QR Code</span>
                     </button>
                   </div>
                 </section>
 
-                {/* Panel 2: Airy Clean Data Table of Discovered LAN Devices */}
+                {/* Panel 2: Daftar Perangkat di Wi-Fi Lokal */}
                 <section className="workspace-panel flex-1 p-5">
                   <div className="mb-4 flex items-center justify-between">
                     <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-                      {isEn ? 'Available Android Devices' : 'Daftar HP Android di Wi-Fi Lokal'}
+                      {isEn ? 'Devices on Local Wi-Fi' : 'Daftar Perangkat di Wi-Fi Lokal'}
                     </h3>
-                    <span className="text-[12px] text-[var(--ink-muted)]">mDNS & UDP 47801</span>
                   </div>
 
                   {otherDevices.length === 0 ? (
@@ -1655,55 +1600,9 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 3: HISTORY & TRUSTED HOSTS */}
+        {/* TAB 3: RIWAYAT SESI (Perangkat Tepercaya TOFU dihapus) */}
         {tab === 'history' && (
           <div className="flex flex-col gap-5">
-            <section className="workspace-panel p-5">
-              <h3 className="mb-4 text-[16px] font-semibold text-[var(--ink-primary)]">
-                {isEn ? 'Trusted Android Hosts (TOFU)' : 'Perangkat Tepercaya (TOFU)'}
-              </h3>
-              {!persisted || persisted.trustedHosts.length === 0 ? (
-                <p className="text-[13px] text-[var(--ink-muted)]">
-                  {isEn ? 'No trusted devices yet.' : 'Belum ada perangkat tepercaya.'}
-                </p>
-              ) : (
-                <div className="divide-y divide-[var(--border-row)]">
-                  {persisted.trustedHosts.map((h) => (
-                    <div key={h.hostUuid} className="flex items-center justify-between py-3 first:pt-0 last:pb-0">
-                      <div>
-                        <div className="text-[14px] font-semibold text-[var(--ink-primary)]">{h.hostName}</div>
-                        <div className="tabular-nums font-mono text-[12px] text-[var(--ink-muted)]">
-                          ID {formatId9(h.hostId)} • {h.lastIp}:{h.port}
-                        </div>
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTab('remote');
-                            api?.connect({ ip: h.lastIp, port: h.port, connectMethod: 'id', targetId: h.hostId });
-                          }}
-                          className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
-                        >
-                          {isEn ? 'Connect' : 'Sambung'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const next = await api?.revokeHost(h.hostUuid);
-                            if (next) setPersisted(next);
-                          }}
-                          className="btn-capsule-outline px-3.5 py-1.5 text-[12px] font-semibold text-[var(--danger)]"
-                        >
-                          {isEn ? 'Revoke' : 'Cabut'}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-
             <section className="workspace-panel p-5">
               <div className="mb-4 flex items-center justify-between">
                 <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
@@ -1871,13 +1770,23 @@ export default function App() {
                   <span>Mode Lihat Saja saat PC ini dikontrol</span>
                 </label>
                 <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="password"
-                    value={hostPasswordDraft}
-                    onChange={(e) => setHostPasswordDraft(e.target.value)}
-                    placeholder="Password Host PC (min 8 karakter)"
-                    className="flex-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[12.5px]"
-                  />
+                  <div className="relative flex-1">
+                    <input
+                      type={showHostPassword ? 'text' : 'password'}
+                      value={hostPasswordDraft}
+                      onChange={(e) => setHostPasswordDraft(e.target.value)}
+                      placeholder="Password Host PC (min 8 karakter)"
+                      className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-1.5 pl-3 pr-9 text-[12.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowHostPassword((v) => !v)}
+                      aria-label={showHostPassword ? 'Sembunyikan password' : 'Lihat password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    >
+                      {showHostPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
                   <button
                     type="button"
                     disabled={hostPasswordDraft.length < 8}
@@ -2068,16 +1977,6 @@ export default function App() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const r = await api?.configureFirewall();
-                    showToast(r?.ok ? 'Aturan Windows Firewall berhasil ditambahkan.' : `Gagal: ${r?.error || 'dibatalkan'}`);
-                  }}
-                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-medium"
-                >
-                  Wizard Firewall (TCP 47800 / UDP 47801)
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
                     await api?.exportLogs();
                     showToast(isEn ? 'Safe logs copied' : 'Log aman disalin ke clipboard');
                   }}
@@ -2116,32 +2015,23 @@ export default function App() {
             </div>
           </div>
 
-          {/* Compact --accent Callout Banner with Pure White Pill Button */}
-          <div className="flex items-center justify-between gap-3 rounded-[14px] bg-[var(--accent)] p-4 text-[var(--accent-fg)]">
-            <div className="text-[12.5px] leading-snug font-medium">
-              {session.status === 'connected'
-                ? isEn
-                  ? 'Send files directly over /ws/file'
-                  : 'Kirim file cepat lewat /ws/file'
-                : isEn
-                  ? 'Allow LAN ports in Firewall'
-                  : 'Buka port LAN di Firewall'}
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                if (session.status === 'connected') {
+          {/* Callout hanya muncul saat sedang terhubung untuk kirim file cepat */}
+          {session.status === 'connected' && (
+            <div className="flex items-center justify-between gap-3 rounded-[14px] bg-[var(--accent)] p-4 text-[var(--accent-fg)]">
+              <div className="text-[12.5px] leading-snug font-medium">
+                {isEn ? 'Send files directly over /ws/file' : 'Kirim file cepat lewat /ws/file'}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
                   await api?.pickAndSendFile();
-                } else {
-                  const r = await api?.configureFirewall();
-                  showToast(r?.ok ? 'Firewall dikonfigurasi.' : r?.error || 'Dibatalkan');
-                }
-              }}
-              className="shrink-0 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[var(--accent)] transition-transform active:scale-95"
-            >
-              {session.status === 'connected' ? (isEn ? 'Send' : 'Kirim') : isEn ? 'Setup' : 'Atur'}
-            </button>
-          </div>
+                }}
+                className="shrink-0 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[var(--accent)] transition-transform active:scale-95"
+              >
+                {isEn ? 'Send' : 'Kirim'}
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Card 2: Breakdown Details Card (hanya tampil jika statistik aktif di Pengaturan) */}
@@ -2218,14 +2108,24 @@ export default function App() {
                 <label htmlFor="auth-pwd" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
                   Password Host
                 </label>
-                <input
-                  id="auth-pwd"
-                  type="password"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder="Minimal 8 karakter"
-                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
-                />
+                <div className="relative">
+                  <input
+                    id="auth-pwd"
+                    type={showAuthPassword ? 'text' : 'password'}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Minimal 8 karakter"
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-2 pl-3.5 pr-10 text-[13.5px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAuthPassword((v) => !v)}
+                    aria-label={showAuthPassword ? 'Sembunyikan password' : 'Lihat password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  >
+                    {showAuthPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
             )}
             <label className="flex items-center gap-2 text-[13px] text-[var(--ink-secondary)]">
@@ -2350,6 +2250,47 @@ export default function App() {
                 className="btn-capsule-primary px-5 py-2 text-[13px] font-semibold"
               >
                 {isEn ? 'Accept' : 'Terima'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: QR CODE HOST PC */}
+      {qrModalData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6 text-center">
+            <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">QR Code Moremta PC</h2>
+            <div className="flex justify-center">
+              <img
+                src={qrModalData.dataUrl}
+                alt="QR Code Moremta PC"
+                className="h-56 w-56 rounded-2xl bg-white p-2 shadow-sm"
+              />
+            </div>
+            <div className="tabular-nums font-mono text-[20px] font-bold text-[var(--accent)]">
+              {persisted ? formatId9(persisted.deviceId9) : ''}
+            </div>
+            <p className="text-[12.5px] text-[var(--ink-muted)]">
+              {isEn ? 'Scan from another device or enter the 9-digit ID above.' : 'Pindai dari perangkat lain atau masukkan ID 9 digit di atas.'}
+            </p>
+            <div className="flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(qrModalData.uri);
+                  showToast('URI QR disalin.');
+                }}
+                className="btn-capsule-outline px-4 py-2 text-[12.5px] font-semibold"
+              >
+                {isEn ? 'Copy URI' : 'Salin URI'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrModalData(null)}
+                className="btn-capsule-primary px-5 py-2 text-[12.5px] font-semibold"
+              >
+                {isEn ? 'Close' : 'Tutup'}
               </button>
             </div>
           </div>

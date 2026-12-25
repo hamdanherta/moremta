@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '1.7.0',
+  appVersion: '1.8.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
     ipcRenderer.invoke('moremta:diagnose-network', targetIp, targetPort),
   configureFirewall: () => ipcRenderer.invoke('moremta:configure-firewall'),
   exportLogs: () => ipcRenderer.invoke('moremta:export-logs'),
+  generateHostQr: () => ipcRenderer.invoke('moremta:generate-host-qr'),
 
   onSessionUpdate: (cb: (snap: unknown) => void) => {
     const handler = (_e: unknown, snap: unknown) => cb(snap);

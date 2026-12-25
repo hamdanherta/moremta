@@ -262,7 +262,7 @@ export class WindowsWssHost {
               hostId: persisted.deviceId9,
               hostName: persisted.settings.deviceName,
               platform: 'windows',
-              appVersion: '1.5.0',
+              appVersion: '1.8.0',
               serverNonce,
               certFingerprint: this.certFp,
               isTrustedClient: isTrusted,
@@ -638,19 +638,19 @@ export class WindowsWssHost {
       return { width: w, height: h };
     };
     if (profile === 'lan_smooth') {
-      return { ...makeDims(1280), fps: 24, jpegQuality: 70 };
+      return { ...makeDims(1024), fps: 30, jpegQuality: 58 };
     }
     if (profile === 'cross_network') {
-      return { ...makeDims(800), fps: 10, jpegQuality: 50 };
+      return { ...makeDims(768), fps: 12, jpegQuality: 46 };
     }
-    return { ...makeDims(1024), fps: 16, jpegQuality: 64 };
+    return { ...makeDims(900), fps: 20, jpegQuality: 54 };
   }
 
   private startCaptureLoop() {
     this.stopCaptureLoop();
     const profile = this.store.getState().settings.networkProfile;
     const { width, height, fps, jpegQuality } = this.getProfileParams(profile);
-    const intervalMs = Math.max(38, Math.round(1000 / fps));
+    const intervalMs = Math.max(30, Math.round(1000 / fps));
     this.captureRunning = true;
 
     const tick = async () => {

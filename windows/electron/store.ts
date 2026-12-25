@@ -101,7 +101,7 @@ export class WindowsStore {
       settings: {
         deviceName: os.hostname() || 'Windows PC',
         language: 'id',
-        theme: 'light',
+        theme: 'dark',
         minimizeToTray: true,
         requireSasFirstPair: true,
         viewOnlyDefault: false,
