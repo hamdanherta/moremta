@@ -12,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '2.0.0';
 
 let mainWindow: BrowserWindow | null = null;
 let savedNormalBounds: Electron.Rectangle | null = null;
@@ -24,8 +24,12 @@ let wssClient: MoremtaWssClient;
 let wssHost: WindowsWssHost;
 
 function createTrayIcon(): Electron.NativeImage {
-  // 16x16 crisp blue square PNG (solid brand icon for system tray)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0F6CBD"/><rect x="8" y="6" width="16" height="20" rx="3" fill="none" stroke="#FFFFFF" stroke-width="2.5"/><circle cx="16" cy="22" r="1.5" fill="#FFFFFF"/></svg>`;
+  const iconPath = path.join(__dirname, '../build/icon.png');
+  if (fs.existsSync(iconPath)) {
+    const img = nativeImage.createFromPath(iconPath);
+    if (!img.isEmpty()) return img;
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0B57D0"/><rect x="12" y="16" width="28" height="20" rx="3" fill="none" stroke="#FFFFFF" stroke-width="3.5"/><line x1="20" y1="44" x2="32" y2="44" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/><rect x="34" y="24" width="17" height="24" rx="3" fill="#1665DC" stroke="#FFFFFF" stroke-width="3.5"/><circle cx="42.5" cy="43" r="1.8" fill="#FFFFFF"/></svg>`;
   return nativeImage.createFromDataURL(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
 }
 
@@ -67,8 +71,10 @@ function createWindow() {
     height: 840,
     minWidth: 960,
     minHeight: 640,
+    icon: createTrayIcon(),
+    autoHideMenuBar: true,
     backgroundColor: '#0E131C',
-    title: 'Moremta — Controller Desktop',
+    title: 'Moremta',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -76,6 +82,8 @@ function createWindow() {
       sandbox: false,
     },
   });
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.removeMenu();
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
@@ -174,6 +182,10 @@ function registerIpc() {
     }
   });
   ipcMain.handle('moremta:revoke-host', (_e, hostUuid: string) => store.revokeTrustedHost(hostUuid));
+  ipcMain.handle('moremta:rename-saved-device', (_e, payload: { deviceId9: string; newName: string }) =>
+    store.renameSavedDevice(payload.deviceId9, payload.newName),
+  );
+  ipcMain.handle('moremta:delete-saved-device', (_e, deviceId9: string) => store.deleteSavedDevice(deviceId9));
   ipcMain.handle('moremta:clear-history', () => store.clearHistory());
   ipcMain.handle('moremta:scan-lan', () => {
     discovery.scanNow();

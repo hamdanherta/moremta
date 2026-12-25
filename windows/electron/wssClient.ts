@@ -603,6 +603,16 @@ export class MoremtaWssClient {
             pairedAtMs: Date.now(),
           });
         }
+        if (this.snapshot.hostId) {
+          this.store.upsertSavedDevice({
+            deviceId9: this.snapshot.hostId,
+            name: this.snapshot.hostName || req.ip,
+            lastIp: req.ip,
+            port: req.port,
+            platform: this.snapshot.hostPlatform || 'android',
+            lastConnectedAtMs: Date.now(),
+          });
+        }
 
         this.updateSnapshot({
           ...this.snapshot,

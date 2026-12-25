@@ -14,6 +14,7 @@ import {
   Monitor,
   MonitorSmartphone,
   Moon,
+  Pencil,
   PictureInPicture2,
   Pin,
   QrCode,
@@ -22,6 +23,7 @@ import {
   Settings,
   Smartphone,
   Sun,
+  Trash2,
   Upload,
   Video,
   Wifi,
@@ -164,6 +166,14 @@ interface PersistedState {
   clientId: string;
   deviceId9: string;
   settings: AppSettings;
+  savedDevices: Array<{
+    deviceId9: string;
+    name: string;
+    lastIp: string;
+    port: number;
+    platform: string;
+    lastConnectedAtMs: number;
+  }>;
   trustedHosts: Array<{
     hostUuid: string;
     hostId: string;
@@ -210,6 +220,8 @@ interface MoremtaDesktopApi {
   checkUpdate: () => Promise<GitHubUpdateResult>;
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   revokeHost: (hostUuid: string) => Promise<PersistedState>;
+  renameSavedDevice: (deviceId9: string, newName: string) => Promise<PersistedState>;
+  deleteSavedDevice: (deviceId9: string) => Promise<PersistedState>;
   clearHistory: () => Promise<PersistedState>;
   scanLan: () => Promise<boolean>;
   connect: (req: {
@@ -293,6 +305,7 @@ export default function App() {
   const [showHostPassword, setShowHostPassword] = useState(false);
   const [showAuthPassword, setShowAuthPassword] = useState(false);
   const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
@@ -436,6 +449,9 @@ export default function App() {
         }
       }
       setSession(snap);
+      if (snap.status === 'connected') {
+        api.getState().then((res) => setPersisted(res.persisted));
+      }
       if (snap.status === 'idle') {
         playerRef.current?.reset();
       }
@@ -717,10 +733,18 @@ export default function App() {
     (persisted?.settings.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   const toggleDayNight = () => updateSetting({ theme: isDarkTheme ? 'light' : 'dark' });
   const showMetrics = persisted?.settings.showPerformanceMetrics ?? true;
-  const otherDevices = useMemo(
-    () => devices.filter((d) => !persisted?.deviceId9 || d.id !== persisted.deviceId9),
-    [devices, persisted?.deviceId9],
-  );
+  const savedDevices = persisted?.savedDevices ?? [];
+  const connectToSavedDevice = (dev: { deviceId9: string; lastIp: string; port: number }) => {
+    const live = devices.find((d) => d.id === dev.deviceId9);
+    setTab('remote');
+    setTargetIdInput(formatId9(dev.deviceId9));
+    api?.connect({
+      ip: live ? live.ip : dev.lastIp,
+      port: live ? live.port : dev.port,
+      connectMethod: 'id',
+      targetId: dev.deviceId9,
+    });
+  };
   // Mode layar penuh dihapus; hanya Mode Ringkas (default) dan Mode Jendela HP (pop-out)
   const isCompactPhonePopup = tab === 'remote' && session.status === 'connected' && isPhoneWindowMode;
 
@@ -774,44 +798,44 @@ export default function App() {
           })}
         </nav>
 
-        {/* Secondary Group: Perangkat Terdeteksi Otomatis */}
+        {/* Secondary Group: Perangkat Tersimpan */}
         <div className="mt-8 flex-1 overflow-y-auto airy-scroll">
           <div className="mb-3 flex items-center justify-between px-2.5">
             <span className="text-[12px] font-medium text-[var(--ink-muted)]">
-              {isEn ? 'Nearby Devices' : 'Perangkat Terdeteksi'}
+              {isEn ? 'Saved Devices' : 'Perangkat Tersimpan'}
             </span>
           </div>
 
-          {otherDevices.length === 0 ? (
+          {savedDevices.length === 0 ? (
             <p className="px-2.5 text-[12px] text-[var(--ink-muted)]">
-              {isEn ? 'Auto-detecting devices...' : 'Mendeteksi perangkat otomatis...'}
+              {isEn ? 'No saved devices yet. Connect via 9-digit ID.' : 'Belum ada perangkat tersimpan. Hubungkan lewat ID 9 digit.'}
             </p>
           ) : (
             <div className="flex flex-col gap-1">
-              {otherDevices.map((dev) => (
-                <button
-                  key={`${dev.id}-${dev.ip}`}
-                  type="button"
-                  disabled={dev.busy}
-                  onClick={() => {
-                    setTab('remote');
-                    setTargetIdInput(formatId9(dev.id));
-                    api?.connect({ ip: dev.ip, port: dev.port, connectMethod: 'id', targetId: dev.id });
-                  }}
-                  className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
-                >
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
-                    {dev.name.slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-secondary)]">
-                    {dev.name}
-                  </span>
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: dev.busy ? '#f59e0b' : 'var(--success)' }}
-                  />
-                </button>
-              ))}
+              {savedDevices.map((dev) => {
+                const live = devices.find((d) => d.id === dev.deviceId9);
+                return (
+                  <button
+                    key={dev.deviceId9}
+                    type="button"
+                    onClick={() => connectToSavedDevice(dev)}
+                    className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
+                  >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
+                      {dev.name.slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-secondary)]">
+                      {dev.name}
+                    </span>
+                    {live && (
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: live.busy ? '#f59e0b' : 'var(--success)' }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -998,26 +1022,26 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* Panel 2: Daftar Perangkat di Wi-Fi Lokal */}
+                {/* Panel 2: Perangkat Tersimpan (bukan deteksi otomatis — bisa sambung, ganti nama & hapus!) */}
                 <section className="workspace-panel flex-1 p-5">
                   <div className="mb-4 flex items-center justify-between">
                     <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-                      {isEn ? 'Devices on Local Wi-Fi' : 'Daftar Perangkat di Wi-Fi Lokal'}
+                      {isEn ? 'Saved Devices' : 'Perangkat Tersimpan'}
                     </h3>
                   </div>
 
-                  {otherDevices.length === 0 ? (
+                  {savedDevices.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                       <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent)]">
                         <Wifi className="h-6 w-6" aria-hidden="true" />
                       </div>
                       <p className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                        {isEn ? 'No other devices detected yet' : 'Belum ada perangkat lain terdeteksi'}
+                        {isEn ? 'No saved devices yet' : 'Belum ada perangkat tersimpan'}
                       </p>
                       <p className="mt-1 max-w-sm text-[13px] text-[var(--ink-muted)]">
                         {isEn
-                          ? 'Devices on the same network are detected automatically, or enter their 9-digit ID above.'
-                          : 'Perangkat di jaringan yang sama terdeteksi otomatis, atau ketik ID 9 digit di atas.'}
+                          ? 'Enter a 9-digit device ID above to connect. Connected devices will be saved here automatically.'
+                          : 'Masukkan ID 9 digit perangkat di atas untuk menyambung. Perangkat yang pernah terhubung akan tersimpan otomatis di sini.'}
                       </p>
                     </div>
                   ) : (
@@ -1027,60 +1051,68 @@ export default function App() {
                           <tr className="border-b border-[var(--border-row)] text-[12px] font-medium text-[var(--ink-muted)]">
                             <th className="pb-3 font-medium">{isEn ? 'Device Name' : 'Nama Perangkat'}</th>
                             <th className="pb-3 font-medium">ID 9 Digit</th>
-                            <th className="pb-3 font-medium">IP LAN</th>
-                            <th className="pb-3 font-medium">Status</th>
                             <th className="pb-3 text-right font-medium">{isEn ? 'Action' : 'Aksi'}</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {otherDevices.map((dev) => (
-                            <tr
-                              key={`${dev.id}-${dev.ip}`}
-                              className="border-b border-[var(--border-row)] text-[13px] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]"
-                            >
-                              <td className="py-3 font-semibold text-[var(--ink-primary)]">
-                                <div className="flex items-center gap-2.5">
-                                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
-                                    {dev.name.slice(0, 1).toUpperCase()}
-                                  </span>
-                                  <span>{dev.name}</span>
-                                </div>
-                              </td>
-                              <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
-                                {formatId9(dev.id)}
-                              </td>
-                              <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
-                                {dev.ip}:{dev.port}
-                              </td>
-                              <td className="py-3">
-                                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--ink-secondary)]">
-                                  <span
-                                    className="h-2 w-2 rounded-full"
-                                    style={{ backgroundColor: dev.busy ? '#f59e0b' : 'var(--success)' }}
-                                  />
-                                  {dev.busy ? (isEn ? 'Busy' : 'Sibuk') : isEn ? 'Ready' : 'Siap'}
-                                </span>
-                              </td>
-                              <td className="py-3 text-right">
-                                <button
-                                  type="button"
-                                  disabled={dev.busy}
-                                  onClick={() => {
-                                    setTargetIdInput(formatId9(dev.id));
-                                    api?.connect({
-                                      ip: dev.ip,
-                                      port: dev.port,
-                                      connectMethod: 'id',
-                                      targetId: dev.id,
-                                    });
-                                  }}
-                                  className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
-                                >
-                                  {isEn ? 'Connect' : 'Sambung'}
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
+                          {savedDevices.map((dev) => {
+                            const live = devices.find((d) => d.id === dev.deviceId9);
+                            return (
+                              <tr
+                                key={dev.deviceId9}
+                                className="border-b border-[var(--border-row)] text-[13px] transition-colors last:border-b-0 hover:bg-[var(--surface-hover)]"
+                              >
+                                <td className="py-3 font-semibold text-[var(--ink-primary)]">
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
+                                      {dev.name.slice(0, 1).toUpperCase()}
+                                    </span>
+                                    <span>{dev.name}</span>
+                                    {live && (
+                                      <span
+                                        className="h-2 w-2 rounded-full"
+                                        title="Online"
+                                        style={{ backgroundColor: live.busy ? '#f59e0b' : 'var(--success)' }}
+                                      />
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
+                                  {formatId9(dev.deviceId9)}
+                                </td>
+                                <td className="py-3 text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => connectToSavedDevice(dev)}
+                                      className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
+                                    >
+                                      {isEn ? 'Connect' : 'Sambung'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={isEn ? 'Rename' : 'Ganti Nama'}
+                                      onClick={() => setRenameTarget({ deviceId9: dev.deviceId9, name: dev.name })}
+                                      className="btn-capsule-outline p-1.5 text-[var(--ink-secondary)]"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={isEn ? 'Delete' : 'Hapus'}
+                                      onClick={async () => {
+                                        const next = await api?.deleteSavedDevice(dev.deviceId9);
+                                        if (next) setPersisted(next);
+                                      }}
+                                      className="btn-capsule-outline p-1.5 text-[var(--danger)]"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -2006,46 +2038,10 @@ export default function App() {
         )}
       </main>
 
-      {/* PANE 3: Right Inspector / Summary Rail (hidden during Phone Window) */}
-      {!isCompactPhonePopup && (
+      {/* PANE 3: Right Telemetry Rail (hanya muncul saat sesi aktif & statistik diaktifkan; kartu identitas PC kanan dihapus!) */}
+      {!isCompactPhonePopup && showMetrics && session.status === 'connected' && (
       <aside className="airy-scroll hidden w-[296px] shrink-0 flex-col gap-5 overflow-y-auto py-6 pr-6 xl:flex">
-        {/* Card 1: PC Identity & Quick Action */}
-        <section className="workspace-panel p-5">
-          <div className="mb-4 flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[15px] font-bold text-[var(--accent)]">
-              {(persisted?.settings.deviceName || 'PC').slice(0, 2).toUpperCase()}
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-[14px] font-semibold text-[var(--ink-primary)]">
-                {persisted?.settings.deviceName || 'Windows PC'}
-              </div>
-              <div className="tabular-nums truncate font-mono text-[12px] text-[var(--ink-muted)]">
-                ID {persisted ? formatId9(persisted.deviceId9) : '---'}
-              </div>
-            </div>
-          </div>
-
-          {/* Callout hanya muncul saat sedang terhubung untuk kirim file cepat */}
-          {session.status === 'connected' && (
-            <div className="flex items-center justify-between gap-3 rounded-[14px] bg-[var(--accent)] p-4 text-[var(--accent-fg)]">
-              <div className="text-[12.5px] leading-snug font-medium">
-                {isEn ? 'Send files directly over /ws/file' : 'Kirim file cepat lewat /ws/file'}
-              </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  await api?.pickAndSendFile();
-                }}
-                className="shrink-0 rounded-full bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[var(--accent)] transition-transform active:scale-95"
-              >
-                {isEn ? 'Send' : 'Kirim'}
-              </button>
-            </div>
-          )}
-        </section>
-
-        {/* Card 2: Breakdown Details Card (hanya tampil jika statistik aktif di Pengaturan) */}
-        {showMetrics && (
+        {/* Session Telemetry Card */}
         <section className="workspace-panel p-5">
           <h3 className="mb-3 text-[16px] font-semibold text-[var(--ink-primary)]">
             {isEn ? 'Session Telemetry' : 'Detail Sesi'}
@@ -2092,7 +2088,6 @@ export default function App() {
             ))}
           </div>
         </section>
-        )}
       </aside>
       )}
 
@@ -2263,6 +2258,42 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* MODAL: RENAME SAVED DEVICE */}
+      {renameTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <form
+            className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (renameTarget.name.trim()) {
+                const next = await api?.renameSavedDevice(renameTarget.deviceId9, renameTarget.name.trim());
+                if (next) setPersisted(next);
+              }
+              setRenameTarget(null);
+            }}
+          >
+            <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
+              {isEn ? 'Rename Device' : 'Ganti Nama Perangkat'}
+            </h2>
+            <input
+              type="text"
+              autoFocus
+              value={renameTarget.name}
+              onChange={(e) => setRenameTarget({ ...renameTarget, name: e.target.value })}
+              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRenameTarget(null)} className="btn-capsule-outline px-4 py-1.5 text-[12.5px]">
+                {isEn ? 'Cancel' : 'Batal'}
+              </button>
+              <button type="submit" className="btn-capsule-primary px-5 py-1.5 text-[12.5px] font-semibold">
+                {isEn ? 'Save' : 'Simpan'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

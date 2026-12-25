@@ -9,6 +9,7 @@ import android.view.Surface
 import com.moremta.app.BuildConfig
 import com.moremta.app.data.ConnectionHistoryEntry
 import com.moremta.app.data.MoremtaStore
+import com.moremta.app.data.SavedDevice
 import com.moremta.app.data.TrustedHost
 import com.moremta.app.protocol.AuthAcceptPayload
 import com.moremta.app.protocol.AuthChallengePayload
@@ -421,6 +422,17 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                             certFingerprint = st.certFingerprint,
                             lastIp = ip,
                             port = port,
+                        ),
+                    )
+                }
+                if (st.hostId.isNotBlank()) {
+                    store.upsertSavedDevice(
+                        SavedDevice(
+                            deviceId9 = st.hostId,
+                            name = st.hostName.ifBlank { ip },
+                            lastIp = ip,
+                            port = port,
+                            platform = st.hostPlatform,
                         ),
                     )
                 }

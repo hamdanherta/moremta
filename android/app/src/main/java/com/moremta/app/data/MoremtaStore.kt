@@ -77,10 +77,21 @@ data class AppSettings(
 )
 
 @Serializable
+data class SavedDevice(
+    val deviceId9: String,
+    val name: String,
+    val lastIp: String,
+    val port: Int = ProtocolConstants.DEFAULT_PORT,
+    val platform: String = "windows",
+    val lastConnectedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class PersistedAppState(
     val hostUuid: String = UUID.randomUUID().toString(),
     val deviceId9: String = CryptoUtils.generateDeviceId9(),
     val settings: AppSettings = AppSettings(),
+    val savedDevices: List<SavedDevice> = emptyList(),
     val trustedClients: List<TrustedClient> = emptyList(),
     val trustedHosts: List<TrustedHost> = emptyList(),
     val history: List<ConnectionHistoryEntry> = emptyList(),
@@ -122,6 +133,43 @@ class MoremtaStore(private val storageDir: File) {
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val current = _state.value
         save(current.copy(settings = transform(current.settings)))
+    }
+
+    fun upsertSavedDevice(device: SavedDevice) {
+        val cleanId = CryptoUtils.normalizeDeviceId9(device.deviceId9)
+        if (cleanId.isBlank()) return
+        val current = _state.value
+        val existing = current.savedDevices.firstOrNull { it.deviceId9 == cleanId }
+        val merged = SavedDevice(
+            deviceId9 = cleanId,
+            name = existing?.name?.takeIf { it.isNotBlank() } ?: device.name.ifBlank { "Perangkat $cleanId" },
+            lastIp = device.lastIp.ifBlank { existing?.lastIp.orEmpty() },
+            port = device.port,
+            platform = device.platform.ifBlank { existing?.platform ?: "windows" },
+            lastConnectedAtMs = System.currentTimeMillis(),
+        )
+        val rest = current.savedDevices.filterNot { it.deviceId9 == cleanId }
+        save(current.copy(savedDevices = listOf(merged) + rest))
+    }
+
+    fun renameSavedDevice(deviceId9: String, newName: String) {
+        val cleanId = CryptoUtils.normalizeDeviceId9(deviceId9)
+        val trimmed = newName.trim()
+        if (cleanId.isBlank() || trimmed.isBlank()) return
+        val current = _state.value
+        save(
+            current.copy(
+                savedDevices = current.savedDevices.map {
+                    if (it.deviceId9 == cleanId) it.copy(name = trimmed) else it
+                },
+            ),
+        )
+    }
+
+    fun deleteSavedDevice(deviceId9: String) {
+        val cleanId = CryptoUtils.normalizeDeviceId9(deviceId9)
+        val current = _state.value
+        save(current.copy(savedDevices = current.savedDevices.filterNot { it.deviceId9 == cleanId }))
     }
 
     fun regenerateDeviceId9(): String {

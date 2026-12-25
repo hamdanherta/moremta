@@ -73,11 +73,21 @@ export interface HostPasswordRecord {
   verifierHex: string;
 }
 
+export interface SavedDeviceRecord {
+  deviceId9: string;
+  name: string;
+  lastIp: string;
+  port: number;
+  platform: string;
+  lastConnectedAtMs: number;
+}
+
 export interface PersistedWindowsState {
   clientId: string;
   deviceId9: string;
   settings: WindowsAppSettings;
   hostPassword?: HostPasswordRecord | null;
+  savedDevices: SavedDeviceRecord[];
   trustedHosts: TrustedHostRecord[];
   trustedClients: Array<{ clientId: string; clientName: string; platform: string; trustedAtMs: number }>;
   history: HistoryRecord[];
@@ -127,6 +137,7 @@ export class WindowsStore {
         autoAcceptFilesFromTrusted: false,
       },
       hostPassword: null,
+      savedDevices: [],
       trustedHosts: [],
       trustedClients: [],
       history: [],
@@ -143,6 +154,7 @@ export class WindowsStore {
           ...parsed,
           settings: { ...defaults.settings, ...(parsed.settings || {}) },
           hostPassword: parsed.hostPassword || null,
+          savedDevices: Array.isArray(parsed.savedDevices) ? parsed.savedDevices : [],
           trustedHosts: Array.isArray(parsed.trustedHosts) ? parsed.trustedHosts : [],
           trustedClients: Array.isArray(parsed.trustedClients) ? parsed.trustedClients : [],
           history: Array.isArray(parsed.history) ? parsed.history : [],
@@ -167,6 +179,48 @@ export class WindowsStore {
 
   getState(): PersistedWindowsState {
     return this.state;
+  }
+
+  upsertSavedDevice(rec: SavedDeviceRecord): PersistedWindowsState {
+    const cleanId = rec.deviceId9.replace(/\D/g, '');
+    if (!cleanId) return this.state;
+    const existing = this.state.savedDevices.find((d) => d.deviceId9 === cleanId);
+    const merged: SavedDeviceRecord = {
+      deviceId9: cleanId,
+      name: existing?.name?.trim() ? existing.name : rec.name || `Perangkat ${cleanId}`,
+      lastIp: rec.lastIp || existing?.lastIp || '',
+      port: rec.port || existing?.port || 47800,
+      platform: rec.platform || existing?.platform || 'android',
+      lastConnectedAtMs: rec.lastConnectedAtMs || Date.now(),
+    };
+    const rest = this.state.savedDevices.filter((d) => d.deviceId9 !== cleanId);
+    const next = { ...this.state, savedDevices: [merged, ...rest] };
+    this.saveState(next);
+    return next;
+  }
+
+  renameSavedDevice(deviceId9: string, newName: string): PersistedWindowsState {
+    const cleanId = deviceId9.replace(/\D/g, '');
+    const trimmed = newName.trim();
+    if (!trimmed) return this.state;
+    const next = {
+      ...this.state,
+      savedDevices: this.state.savedDevices.map((d) =>
+        d.deviceId9 === cleanId ? { ...d, name: trimmed } : d,
+      ),
+    };
+    this.saveState(next);
+    return next;
+  }
+
+  deleteSavedDevice(deviceId9: string): PersistedWindowsState {
+    const cleanId = deviceId9.replace(/\D/g, '');
+    const next = {
+      ...this.state,
+      savedDevices: this.state.savedDevices.filter((d) => d.deviceId9 !== cleanId),
+    };
+    this.saveState(next);
+    return next;
   }
 
   updateSettings(partial: Partial<WindowsAppSettings>): PersistedWindowsState {

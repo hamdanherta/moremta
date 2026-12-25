@@ -72,6 +72,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Home
@@ -157,6 +159,7 @@ import com.moremta.app.controller.ControllerConnStatus
 import com.moremta.app.controller.ControllerSessionState
 import com.moremta.app.data.MoremtaStore
 import com.moremta.app.data.PersistedAppState
+import com.moremta.app.data.SavedDevice
 import com.moremta.app.discovery.DiscoveredDevice
 import com.moremta.app.discovery.LanDiscoveryManager
 import com.moremta.app.input.MoremtaAccessibilityService
@@ -605,19 +608,31 @@ private fun MoremtaMainApp(
                         },
                         onPickFileToSend = { filePickerLauncher.launch("*/*") },
                         onQuickConnectDevice = { dev ->
+                            val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
                             selectedTab = 1
-                            remoteClient.connect(dev.ip, dev.port, "id", dev.id, null)
+                            remoteClient.connect(
+                                live?.ip ?: dev.lastIp,
+                                live?.port ?: dev.port,
+                                "id",
+                                dev.deviceId9,
+                                null,
+                            )
                         },
+                        onRenameSavedDevice = { id, newName -> store.renameSavedDevice(id, newName) },
+                        onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
                     )
 
                     1 -> ControllerMonochromeScreen(
                         myDeviceId9 = appState.deviceId9,
+                        savedDevices = appState.savedDevices,
                         showStatsOverlaySetting = appState.settings.showPerformanceMetrics,
                         controllerState = controllerState,
                         discoveredDevices = discoveredDevices,
                         isEn = isEn,
                         isDarkTheme = isDarkTheme,
                         onToggleDayNight = onToggleDayNight,
+                        onRenameSavedDevice = { id, newName -> store.renameSavedDevice(id, newName) },
+                        onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
                         onConnect = { ip, port, method, targetId, qrFp ->
                             remoteClient.connect(ip, port, method, targetId, qrFp)
                         },
@@ -741,8 +756,41 @@ private fun HostMonochromeScreen(
     onOpenA11y: () -> Unit,
     onSendClipboard: () -> Unit,
     onPickFileToSend: () -> Unit,
-    onQuickConnectDevice: (DiscoveredDevice) -> Unit,
+    onQuickConnectDevice: (SavedDevice) -> Unit,
+    onRenameSavedDevice: (String, String) -> Unit,
+    onDeleteSavedDevice: (String) -> Unit,
 ) {
+    var renameTarget by remember { mutableStateOf<SavedDevice?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text(if (isEn) "Rename Device" else "Ganti Nama Perangkat", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = {
+                        if (renameDraft.isNotBlank()) onRenameSavedDevice(target.deviceId9, renameDraft)
+                        renameTarget = null
+                    },
+                ) { Text(if (isEn) "Save" else "Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text(if (isEn) "Cancel" else "Batal") }
+            },
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1001,24 +1049,23 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Daftar Perangkat di Wi-Fi Lokal langsung di Dasbor Android!
-        val otherDashDevices = discoveredDevices.filter { it.id != appState.deviceId9 }
+        // Perangkat Tersimpan (otomatis tersimpan saat pernah terhubung — bisa sambung, ganti nama & hapus!)
         Text(
-            text = if (isEn) "Devices on Local Wi-Fi (${otherDashDevices.size})" else "Daftar Perangkat di Wi-Fi Lokal (${otherDashDevices.size})",
+            text = if (isEn) "Saved Devices (${appState.savedDevices.size})" else "Perangkat Tersimpan (${appState.savedDevices.size})",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        if (otherDashDevices.isEmpty()) {
+        if (appState.savedDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = if (isEn) "Auto-detecting other devices on the same Wi-Fi..." else "Mendeteksi otomatis perangkat lain di Wi-Fi yang sama...",
+                    text = if (isEn) "No saved devices yet. Connect via 9-digit ID in Control tab." else "Belum ada perangkat tersimpan. Hubungkan via ID 9 digit di tab Kontrol.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
                 )
             }
         } else {
-            otherDashDevices.forEach { dev ->
+            appState.savedDevices.forEach { dev ->
                 TactileCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1027,24 +1074,34 @@ private fun HostMonochromeScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             SquircleIcon(Icons.Default.PhoneAndroid)
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(dev.name, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
                                 Text(
-                                    "ID ${CryptoUtils.formatDeviceId9(dev.id)}",
+                                    "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
                                     fontSize = 12.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-                        Button(
-                            enabled = !dev.busy,
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            onClick = { onQuickConnectDevice(dev) },
-                        ) {
-                            Text(if (dev.busy) (if (isEn) "Busy" else "Sibuk") else (if (isEn) "Connect" else "Sambung"), fontSize = 12.5.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(onClick = {
+                                renameTarget = dev
+                                renameDraft = dev.name
+                            }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Ganti Nama", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDeleteSavedDevice(dev.deviceId9) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            }
+                            Button(
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                onClick = { onQuickConnectDevice(dev) },
+                            ) {
+                                Text(if (isEn) "Connect" else "Sambung", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -1075,12 +1132,15 @@ private fun SquircleIcon(icon: ImageVector) {
 @Composable
 private fun ControllerMonochromeScreen(
     myDeviceId9: String,
+    savedDevices: List<SavedDevice>,
     showStatsOverlaySetting: Boolean,
     controllerState: ControllerSessionState,
     discoveredDevices: List<DiscoveredDevice>,
     isEn: Boolean,
     isDarkTheme: Boolean,
     onToggleDayNight: () -> Unit,
+    onRenameSavedDevice: (String, String) -> Unit,
+    onDeleteSavedDevice: (String) -> Unit,
     onConnect: (ip: String, port: Int, method: String, targetId: String?, qrFp: String?) -> Unit,
     onSubmitAuth: (mode: String, password: String?, remember: Boolean) -> Unit,
     onRevokeTofu: (hostUuid: String) -> Unit,
@@ -1770,24 +1830,56 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        // Discovered LAN Devices (saring perangkat sendiri agar tidak pernah muncul di daftar!)
-        val otherDevices = discoveredDevices.filter { it.id != myDeviceId9 }
+        // Perangkat Tersimpan (bukan deteksi otomatis — bisa ganti nama & hapus!)
+        var ctrlRenameTarget by remember { mutableStateOf<SavedDevice?>(null) }
+        var ctrlRenameDraft by remember { mutableStateOf("") }
+
+        ctrlRenameTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { ctrlRenameTarget = null },
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                title = { Text(if (isEn) "Rename Device" else "Ganti Nama Perangkat", fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(
+                        value = ctrlRenameDraft,
+                        onValueChange = { ctrlRenameDraft = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = {
+                            if (ctrlRenameDraft.isNotBlank()) onRenameSavedDevice(target.deviceId9, ctrlRenameDraft)
+                            ctrlRenameTarget = null
+                        },
+                    ) { Text(if (isEn) "Save" else "Simpan") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { ctrlRenameTarget = null }) { Text(if (isEn) "Cancel" else "Batal") }
+                },
+            )
+        }
+
         Text(
-            if (isEn) "Nearby Devices (${otherDevices.size})" else "Perangkat Lain di Wi-Fi (${otherDevices.size})",
+            if (isEn) "Saved Devices (${savedDevices.size})" else "Perangkat Tersimpan (${savedDevices.size})",
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
-        if (otherDevices.isEmpty()) {
+        if (savedDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    if (isEn) "Auto-detecting other devices on the same Wi-Fi..." else "Mendeteksi otomatis perangkat lain di Wi-Fi yang sama...",
+                    if (isEn) "No saved devices yet. Connect via 9-digit ID below." else "Belum ada perangkat tersimpan. Hubungkan via ID 9 digit di bawah.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
                 )
             }
         } else {
-            otherDevices.forEachIndexed { idx, dev ->
+            savedDevices.forEach { dev ->
+                val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
                 TactileCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -1796,32 +1888,36 @@ private fun ControllerMonochromeScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             SquircleIcon(Icons.Default.PhoneAndroid)
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(dev.name, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp)
                                 Text(
-                                    "ID ${CryptoUtils.formatDeviceId9(dev.id)}",
+                                    "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
                                     fontSize = 12.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
-                        Button(
-                            enabled = !dev.busy,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = if (idx == 0) {
-                                ButtonDefaults.buttonColors()
-                            } else {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                )
-                            },
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            onClick = { onConnect(dev.ip, dev.port, "id", dev.id, null) },
-                        ) {
-                            Text(if (dev.busy) (if (isEn) "Busy" else "Sibuk") else (if (isEn) "Connect" else "Sambung"), fontSize = 12.5.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(onClick = {
+                                ctrlRenameTarget = dev
+                                ctrlRenameDraft = dev.name
+                            }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Ganti Nama", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { onDeleteSavedDevice(dev.deviceId9) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Hapus", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            }
+                            Button(
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                onClick = {
+                                    onConnect(live?.ip ?: dev.lastIp, live?.port ?: dev.port, "id", dev.deviceId9, null)
+                                },
+                            ) {
+                                Text(if (isEn) "Connect" else "Sambung", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
