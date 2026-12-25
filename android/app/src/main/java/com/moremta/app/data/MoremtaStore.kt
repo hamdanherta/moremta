@@ -191,4 +191,15 @@ class MoremtaStore(private val storageDir: File) {
     fun exportSafeLogs(): String = synchronized(logLock) {
         safeLogs.joinToString("\n")
     }
+
+    companion object {
+        @Volatile
+        private var instance: MoremtaStore? = null
+
+        fun getInstance(storageDir: File): MoremtaStore {
+            return instance ?: synchronized(this) {
+                instance ?: MoremtaStore(storageDir).also { instance = it }
+            }
+        }
+    }
 }

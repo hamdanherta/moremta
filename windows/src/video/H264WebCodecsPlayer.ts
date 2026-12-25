@@ -83,7 +83,7 @@ export class H264WebCodecsPlayer {
       this.waitingForKeyframe = false;
     }
 
-    if (decoder.decodeQueueSize > 3 && !packet.isKeyframe) {
+    if (decoder.decodeQueueSize > 1 && !packet.isKeyframe) {
       this.droppedFrames += 1;
       return;
     }

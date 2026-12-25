@@ -83,7 +83,7 @@ public class MoremtaWin32 {
     const nx2 = Math.min(1, Math.max(0, x2));
     const ny2 = Math.min(1, Math.max(0, y2));
     this.exec(
-      `$w=[MoremtaWin32]::GetSystemMetrics(0); $h=[MoremtaWin32]::GetSystemMetrics(1); [MoremtaWin32]::SetCursorPos([int]($w*${nx1}), [int]($h*${ny1})); [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTDOWN,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 30; [MoremtaWin32]::SetCursorPos([int]($w*${nx2}), [int]($h*${ny2})); Start-Sleep -Milliseconds 30; [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTUP,0,0,0,[UIntPtr]::Zero)`,
+      `$w=[MoremtaWin32]::GetSystemMetrics(0); $h=[MoremtaWin32]::GetSystemMetrics(1); [MoremtaWin32]::SetCursorPos([int]($w*${nx1}), [int]($h*${ny1})); [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTDOWN,0,0,0,[UIntPtr]::Zero); [MoremtaWin32]::SetCursorPos([int]($w*${nx2}), [int]($h*${ny2})); [MoremtaWin32]::mouse_event([MoremtaWin32]::LEFTUP,0,0,0,[UIntPtr]::Zero)`,
     );
   }
 

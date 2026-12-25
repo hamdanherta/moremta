@@ -193,7 +193,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = MoremtaStore(filesDir)
+        store = MoremtaStore.getInstance(filesDir)
         passwordStore = SecurePasswordStore(filesDir)
         remoteClient = AndroidRemoteClient(store)
         discoveryScanner = LanDiscoveryManager(this, store.state.value.settings.udpDiscoveryPort)
@@ -615,6 +615,7 @@ private fun MoremtaMainApp(
                             store.updateSettings(transform)
                             val st = store.state.value.settings
                             HostSessionManager.applyNetworkProfile(st.networkProfile, st.videoPreset)
+                            HostSessionManager.refreshAdvertisement(context)
                         },
                         onExportSafeLogs = {
                             copyText(context, store.exportSafeLogs().ifBlank { "(Belum ada log)" }, "Log Aman Moremta")

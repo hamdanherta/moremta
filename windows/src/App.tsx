@@ -737,7 +737,11 @@ export default function App() {
       </aside>
 
       {/* PANE 2: Center Main Workspace */}
-      <main className="airy-scroll relative flex flex-1 flex-col overflow-y-auto px-7 py-6">
+      <main
+        className={`airy-scroll relative flex flex-1 flex-col px-7 py-6 ${
+          tab === 'remote' && session.status === 'connected' ? 'overflow-hidden' : 'overflow-y-auto'
+        }`}
+      >
         {toast && (
           <div
             role="status"
@@ -844,21 +848,31 @@ export default function App() {
                     {isEn ? 'Quick Actions' : 'Akses Cepat'}
                   </h3>
                   <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-                    {/* 1 Active Featured Tile (--accent fill + white circle icon badge) */}
+                    {/* 1 Active Featured Tile (--accent fill): ID PC Ini (langsung tampil di beranda dasbor!) */}
                     <button
                       type="button"
-                      onClick={() => idInputRef.current?.focus()}
+                      onClick={() => {
+                        if (persisted?.deviceId9) {
+                          navigator.clipboard?.writeText(persisted.deviceId9);
+                          showToast(`ID PC disalin: ${formatId9(persisted.deviceId9)}`);
+                        }
+                      }}
                       className="workspace-tile-active flex flex-col justify-between p-4 text-left"
                     >
-                      <div className="mb-5 flex h-10 w-10 items-center justify-center rounded-full bg-white text-[var(--accent)]">
-                        <Smartphone className="h-5 w-5" aria-hidden="true" />
+                      <div className="mb-4 flex items-center justify-between">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-[var(--accent)]">
+                          <Smartphone className="h-5 w-5" aria-hidden="true" />
+                        </div>
+                        <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-semibold">
+                          {isEn ? 'Copy ID' : 'Salin ID'}
+                        </span>
                       </div>
                       <div>
-                        <div className="text-[14px] font-semibold">
-                          {isEn ? 'Connect by ID' : 'Sambung ID'}
+                        <div className="text-[11.5px] opacity-85">
+                          {isEn ? 'This PC ID' : 'ID PC Ini'}
                         </div>
-                        <div className="mt-0.5 text-[12px] opacity-85">
-                          {isEn ? '9-digit LAN ID' : 'Masukkan 9 digit'}
+                        <div className="tabular-nums mt-0.5 font-mono text-[16px] font-bold tracking-tight">
+                          {persisted ? formatId9(persisted.deviceId9) : '---'}
                         </div>
                       </div>
                     </button>
@@ -1090,10 +1104,10 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Exact Aspect-Ratio Phone Viewport */}
+                {/* Exact Aspect-Ratio Phone Viewport — selalu pas di dalam jendela tanpa kebesaran */}
                 <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-2xl bg-[var(--bg-canvas)] p-3">
                   <div
-                    className="relative max-h-full max-w-full"
+                    className="relative flex items-center justify-center"
                     style={{
                       aspectRatio:
                         stats.width > 0 && stats.height > 0
@@ -1103,12 +1117,10 @@ export default function App() {
                             : '9 / 20',
                       height:
                         (stats.height || session.videoHeight || 20) >= (stats.width || session.videoWidth || 9)
-                          ? '100%'
+                          ? 'min(100%, calc(100vh - 255px))'
                           : 'auto',
-                      width:
-                        (stats.height || session.videoHeight || 20) >= (stats.width || session.videoWidth || 9)
-                          ? 'auto'
-                          : '100%',
+                      maxHeight: 'calc(100vh - 255px)',
+                      maxWidth: '100%',
                     }}
                   >
                     <canvas
@@ -1118,7 +1130,7 @@ export default function App() {
                       onPointerUp={handleCanvasPointerUp}
                       onPointerCancel={handleCanvasPointerCancel}
                       onWheel={handleCanvasWheel}
-                      className="h-full w-full rounded-[24px] border border-[var(--border-hairline)] bg-slate-950 shadow-xl"
+                      className="h-full w-full rounded-[22px] border border-[var(--border-hairline)] bg-slate-950 object-contain shadow-xl"
                     />
                     {livePointer?.active && (
                       <span

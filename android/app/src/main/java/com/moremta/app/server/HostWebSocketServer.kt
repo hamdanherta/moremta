@@ -149,8 +149,9 @@ class HostWebSocketServer(
     private val cancelledTransfers = ConcurrentHashMap.newKeySet<String>()
     private val rateLimiter = AuthRateLimiter()
 
+    // Kapasitas 2 (DROP_OLDEST) agar antrean tidak pernah menumpuk -> latensi ultra-rendah!
     private val outboundVideoQueue = Channel<ByteArray>(
-        capacity = 8,
+        capacity = 2,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 

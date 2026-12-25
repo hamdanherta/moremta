@@ -411,19 +411,19 @@ export class WindowsWssHost {
       return { width: w, height: h };
     };
     if (profile === 'lan_smooth') {
-      return { ...makeDims(1280), fps: 16, jpegQuality: 78 };
+      return { ...makeDims(1280), fps: 60, jpegQuality: 76 };
     }
     if (profile === 'cross_network') {
-      return { ...makeDims(800), fps: 8, jpegQuality: 52 };
+      return { ...makeDims(800), fps: 12, jpegQuality: 52 };
     }
-    return { ...makeDims(1024), fps: 12, jpegQuality: 68 };
+    return { ...makeDims(1024), fps: 30, jpegQuality: 68 };
   }
 
   private startCaptureLoop() {
     this.stopCaptureLoop();
     const profile = this.store.getState().settings.networkProfile;
     const { width, height, fps, jpegQuality } = this.getProfileParams(profile);
-    const intervalMs = Math.max(50, Math.round(1000 / fps));
+    const intervalMs = Math.max(16, Math.round(1000 / fps));
 
     this.captureTimer = setInterval(async () => {
       const client = this.activeClient;

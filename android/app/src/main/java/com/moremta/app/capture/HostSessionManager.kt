@@ -86,7 +86,7 @@ object HostSessionManager {
 
         scope.launch {
             try {
-                val store = MoremtaStore(ctx.filesDir)
+                val store = MoremtaStore.getInstance(ctx.filesDir)
                 val passwordStore = SecurePasswordStore(ctx.filesDir)
                 val settings = store.state.value.settings
                 val port = settings.tcpPort
@@ -291,19 +291,27 @@ object HostSessionManager {
         }
     }
 
-    fun updateAdvertisedId(context: Context, newId: String) {
-        val store = MoremtaStore(context.filesDir)
+    fun refreshAdvertisement(context: Context) {
+        val ctx = context.applicationContext
+        val store = MoremtaStore.getInstance(ctx.filesDir)
         val settings = store.state.value.settings
-        discoveryManager?.updateAdvertisement(
-            HostAdvertisementInfo(
-                id = newId,
-                name = settings.deviceName,
-                port = activePort,
-                fpHint = certFingerprint,
-                busy = wsServer?.isBusy == true,
-                ipConnectEnabled = settings.allowIpConnect,
-            ),
+        val info = HostAdvertisementInfo(
+            id = store.state.value.deviceId9,
+            name = settings.deviceName,
+            port = activePort,
+            fpHint = certFingerprint,
+            busy = wsServer?.isBusy == true,
+            ipConnectEnabled = settings.allowIpConnect,
         )
+        discoveryManager?.startAdvertising(
+            info = info,
+            enableMdns = settings.enableMdns,
+            enableUdp = settings.enableUdpFallback,
+        )
+    }
+
+    fun updateAdvertisedId(context: Context, newId: String) {
+        refreshAdvertisement(context)
     }
 
     fun attachMediaProjection(context: Context, projection: MediaProjection, onStoppedByOs: () -> Unit) {
@@ -419,6 +427,12 @@ object HostSessionManager {
 
     private fun startEncoder(ctx: Context, projection: MediaProjection, preset: String, targetFps: Int?) {
         val (screenW, screenH, densityDpi) = getDisplayMetricsInfo(ctx)
+        val nativeHz = getDisplayRefreshRateHz(ctx)
+        val effectiveFps = targetFps ?: when (preset) {
+            "default" -> nativeHz.coerceIn(60, 240)
+            "balanced" -> minOf(nativeHz, 60).coerceAtLeast(30)
+            else -> 24
+        }
         val captureEncoder = ScreenCaptureEncoder(
             mediaProjection = projection,
             rawScreenWidth = screenW,
@@ -426,7 +440,7 @@ object HostSessionManager {
             densityDpi = densityDpi,
             rotation = currentRotation,
             presetName = preset,
-            overrideFps = targetFps,
+            overrideFps = effectiveFps,
             onEncodedPacket = { packet ->
                 val count = frameCounter.incrementAndGet()
                 wsServer?.enqueueVideoPacket(packet)
@@ -492,6 +506,12 @@ object HostSessionManager {
         "cross_network" -> "data_saver"
         "balanced" -> "balanced"
         else -> fallbackPreset
+    }
+
+    private fun getDisplayRefreshRateHz(context: Context): Int {
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val hz = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate?.toInt() ?: 60
+        return hz.coerceIn(60, 240)
     }
 
     private fun getDisplayRotationDegrees(context: Context): Int {
