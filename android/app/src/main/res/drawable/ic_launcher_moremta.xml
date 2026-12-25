@@ -3,10 +3,34 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Background Royal Cobalt Blue (identik dengan logo Desktop Windows) -->
     <path
-        android:fillColor="#2563EB"
+        android:fillColor="#0B57D0"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Monitor frame (kiri atas) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,31h38c1.5,0 2.5,1 2.5,2.5v25c0,1.5 -1,2.5 -2.5,2.5H24c-1.5,0 -2.5,-1 -2.5,-2.5v-25C21.5,32 22.5,31 24,31z" />
+    <!-- Monitor stand -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M43,61v10M34,71h18" />
+    <!-- Phone frame (kanan bawah, background biru agar garis tidak bertumpuk) -->
+    <path
+        android:fillColor="#1665DC"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5.2"
+        android:strokeLineJoin="round"
+        android:pathData="M58,42h24c1.5,0 2.5,1 2.5,2.5v32c0,1.5 -1,2.5 -2.5,2.5H58c-1.5,0 -2.5,-1 -2.5,-2.5v-32C55.5,43 56.5,42 58,42z" />
+    <!-- Phone bottom dot -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M34,26h40c3.31,0 6,2.69 6,6v44c0,3.31 -2.69,6 -6,6H34c-3.31,0 -6,-2.69 -6,-6V32c0,-3.31 2.69,-6 6,-6zM36,34v36h36V34H36zM50,74h8v4h-8v-4z" />
+        android:pathData="M70,71.5m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
 </vector>

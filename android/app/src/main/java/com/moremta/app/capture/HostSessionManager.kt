@@ -160,42 +160,44 @@ object HostSessionManager {
                                     ipConnectEnabled = store.state.value.settings.allowIpConnect,
                                 ),
                             )
+                            val canSilentCapture = needCapture && MoremtaAccessibilityService.isConnected.value
                             HostRuntimeState.update {
                                 it.copy(
+                                    isRunning = isCaptureAttached || canSilentCapture,
                                     connectedClientName = clientName,
                                     connectedClientIp = clientIp,
-                                    needsAutoScreenCapture = needCapture,
+                                    // JANGAN munculkan popup MediaProjection bila Password masuk otomatis & Aksesibilitas aktif!
+                                    needsAutoScreenCapture = needCapture && !canSilentCapture,
                                     statusMessage = "Terhubung aman dengan $clientName",
                                     errorMessage = null,
                                 )
                             }
-                            if (needCapture) {
-                                // Jika login otomatis via Password & MediaProjection belum aktif:
-                                // langsung kirim stream via Accessibility takeScreenshot agar layar HP LANGSUNG tampil di desktop (tidak hitam)!
-                                if (MoremtaAccessibilityService.isConnected.value) {
-                                    val (sw, sh, _) = getDisplayMetricsInfo(ctx)
-                                    wsServer?.notifyVideoConfig(
-                                        EncodedVideoConfig(
-                                            width = sw.coerceAtLeast(720),
-                                            height = sh.coerceAtLeast(1280),
-                                            rotation = currentRotation,
-                                            fps = 6,
-                                            bitrateBps = 1_500_000,
-                                            preset = "balanced",
-                                        ),
-                                    )
-                                    startEmergencyScreenshotLoop()
-                                    wsServer?.notifyHostState(
-                                        HostStatePayload(
-                                            screenLocked = false,
-                                            captureActive = true,
-                                            captureMode = "emergency_screenshot",
-                                            accessibilityActive = true,
-                                            viewOnly = store.state.value.settings.viewOnlyDefault,
-                                        ),
-                                    )
-                                }
-                                bringAppToFrontForPrompt(ctx, "Koneksi Password Diterima", "$clientName terhubung otomatis — ketuk untuk kualitas 60 FPS.")
+                            if (canSilentCapture) {
+                                // Akses otomatis TANPA POPUP & TANPA BUKA APP via Accessibility takeScreenshot!
+                                val (sw, sh, _) = getDisplayMetricsInfo(ctx)
+                                wsServer?.notifyVideoConfig(
+                                    EncodedVideoConfig(
+                                        width = sw.coerceAtLeast(540),
+                                        height = sh.coerceAtLeast(960),
+                                        rotation = currentRotation,
+                                        fps = 4,
+                                        bitrateBps = 1_200_000,
+                                        preset = "balanced",
+                                    ),
+                                )
+                                startEmergencyScreenshotLoop()
+                                wsServer?.notifyHostState(
+                                    HostStatePayload(
+                                        screenLocked = false,
+                                        captureActive = true,
+                                        captureMode = "emergency_screenshot",
+                                        accessibilityActive = true,
+                                        viewOnly = store.state.value.settings.viewOnlyDefault,
+                                    ),
+                                )
+                            } else if (needCapture) {
+                                // Aksesibilitas belum aktif, terpaksa minta izin MediaProjection di layar depan
+                                bringAppToFrontForPrompt(ctx, "Koneksi Password Diterima", "$clientName terhubung — aktifkan Kontrol Sentuh agar tanpa popup.")
                             }
                         }
 
@@ -510,9 +512,10 @@ object HostSessionManager {
     private fun startEmergencyScreenshotLoop() {
         emergencyJob?.cancel()
         emergencyJob = scope.launch {
+            var intervalMs = 260L
             while (isActive && wsServer?.isBusy == true) {
                 val a11y = MoremtaAccessibilityService.instance ?: break
-                a11y.captureEmergencyScreenshotJpeg { jpeg ->
+                a11y.captureEmergencyScreenshotJpeg { jpeg, errCode ->
                     if (jpeg != null) {
                         val pkt = BinaryFrameCodec.encodeVideoFrame(
                             flags = BinaryFrameCodec.FLAG_EMERGENCY_JPEG or BinaryFrameCodec.FLAG_KEYFRAME,
@@ -521,9 +524,12 @@ object HostSessionManager {
                             payload = jpeg,
                         )
                         wsServer?.enqueueVideoPacket(pkt)
+                    } else if (errCode == 3) {
+                        // Android OS rate-limit takeScreenshot (~1s pada beberapa perangkat Android 14-16)
+                        intervalMs = 1050L
                     }
                 }
-                delay(180L)
+                delay(intervalMs)
             }
         }
     }

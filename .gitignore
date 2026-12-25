@@ -51,3 +51,5 @@ secrets/
 coverage/
 *.tmp
 tmp/
+
+.gradle-cache/

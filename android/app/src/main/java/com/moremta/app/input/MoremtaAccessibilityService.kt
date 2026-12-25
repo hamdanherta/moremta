@@ -194,11 +194,12 @@ class MoremtaAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Mode darurat Fase 6: takeScreenshot() API 30+ (~1 FPS rate limit OS) saat MediaProjection berhenti.
+     * Mode tanpa popup MediaProjection (API 30+): takeScreenshot() untuk akses otomatis via Password
+     * maupun fallback saat MediaProjection tidak aktif. Di-scale ke 540px agar ringan & cepat.
      */
-    fun captureEmergencyScreenshotJpeg(onResult: (ByteArray?) -> Unit) {
+    fun captureEmergencyScreenshotJpeg(onResult: (ByteArray?, Int) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            onResult(null)
+            onResult(null, -1)
             return
         }
         try {
@@ -212,18 +213,27 @@ class MoremtaAccessibilityService : AccessibilityService() {
                         try {
                             val hwBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
                             val swBitmap = hwBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                            hwBitmap?.recycle()
                             if (swBitmap != null) {
+                                val maxW = 540
+                                val finalBmp = if (swBitmap.width > maxW && swBitmap.width > 0) {
+                                    val newH = (swBitmap.height * maxW / swBitmap.width).coerceAtLeast(1)
+                                    val scaled = Bitmap.createScaledBitmap(swBitmap, maxW, newH, true)
+                                    swBitmap.recycle()
+                                    scaled
+                                } else {
+                                    swBitmap
+                                }
                                 val out = ByteArrayOutputStream()
-                                swBitmap.compress(Bitmap.CompressFormat.JPEG, 60, out)
-                                swBitmap.recycle()
-                                hwBitmap.recycle()
-                                onResult(out.toByteArray())
+                                finalBmp.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                                finalBmp.recycle()
+                                onResult(out.toByteArray(), 0)
                             } else {
-                                onResult(null)
+                                onResult(null, -2)
                             }
                         } catch (e: Exception) {
                             Log.w(TAG, "Gagal konversi emergency screenshot: ${e.message}")
-                            onResult(null)
+                            onResult(null, -3)
                         } finally {
                             hwBuffer.close()
                         }
@@ -231,13 +241,13 @@ class MoremtaAccessibilityService : AccessibilityService() {
 
                     override fun onFailure(errorCode: Int) {
                         Log.w(TAG, "takeScreenshot ditolak OS (errorCode=$errorCode)")
-                        onResult(null)
+                        onResult(null, errorCode)
                     }
                 },
             )
         } catch (e: Exception) {
             Log.w(TAG, "takeScreenshot exception: ${e.message}")
-            onResult(null)
+            onResult(null, -4)
         }
     }
 

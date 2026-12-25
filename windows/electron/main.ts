@@ -12,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 
 // Single-Instance Lock: jika Moremta.exe sudah berjalan di System Tray, buka jendela yang sudah ada (anti EADDRINUSE!)
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
