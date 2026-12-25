@@ -51,6 +51,7 @@ data class AppSettings(
     val language: String = "id", // "id" | "en"
     val theme: String = "dark", // "light" | "dark" | "system"
     val keepScreenOnStandby: Boolean = true,
+    val hideFromRecents: Boolean = true,
     // 2. Keamanan
     val requireAcceptReject: Boolean = true,
     val passwordEnabled: Boolean = false,

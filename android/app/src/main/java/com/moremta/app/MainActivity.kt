@@ -2,6 +2,7 @@ package com.moremta.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -252,6 +253,10 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
 
+            LaunchedEffect(appState.settings.hideFromRecents) {
+                applyExcludeFromRecents(appState.settings.hideFromRecents)
+            }
+
             LaunchedEffect(appState.settings.keepScreenOnStandby) {
                 if (appState.settings.keepScreenOnStandby) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -274,7 +279,22 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HostRuntimeState.refreshLocalIp()
+        applyExcludeFromRecents(store.state.value.settings.hideFromRecents)
         StandbyForegroundService.ensureRunning(this, includeMediaTypes = true)
+    }
+
+    override fun onPause() {
+        applyExcludeFromRecents(store.state.value.settings.hideFromRecents)
+        super.onPause()
+    }
+
+    private fun applyExcludeFromRecents(exclude: Boolean) {
+        runCatching {
+            val am = getSystemService(ActivityManager::class.java)
+            am?.appTasks?.forEach { task ->
+                task.setExcludeFromRecents(exclude)
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -2149,6 +2169,12 @@ private fun SettingsMonochromeScreen(
             ) { Text(if (isEn) "Save Name" else "Simpan Nama") }
             SettingSwitchRow(if (isEn) "Keep Screen On" else "Jaga Layar Menyala", s.keepScreenOnStandby) { v ->
                 onUpdateSettings { it.copy(keepScreenOnStandby = v) }
+            }
+            SettingSwitchRow(
+                if (isEn) "Hide from Recent Apps (Anti-Close)" else "Sembunyikan dari Recent Apps (Anti-Close)",
+                s.hideFromRecents,
+            ) { v ->
+                onUpdateSettings { it.copy(hideFromRecents = v) }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(
