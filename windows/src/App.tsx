@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   Battery,
   BatteryCharging,
   Briefcase,
@@ -23,6 +24,7 @@ import {
   MonitorSmartphone,
   Moon,
   Pencil,
+  Power,
   QrCode,
   RefreshCw,
   RotateCw,
@@ -294,6 +296,7 @@ interface MoremtaDesktopApi {
   respondFileOffer: (transferId: string, accept: boolean) => Promise<boolean>;
   cancelTransfer: (transferId: string) => Promise<boolean>;
   openDownloadDir: () => Promise<boolean>;
+  pickDownloadDir: () => Promise<{ ok: boolean; dir?: string; persisted?: PersistedState }>;
   saveScreenshot: (dataUrl: string) => Promise<{ ok: boolean; filePath: string }>;
   saveRecording: (bytes: Uint8Array) => Promise<{ ok: boolean; filePath: string }>;
   diagnoseNetwork: (targetIp?: string, targetPort?: number) => Promise<{
@@ -334,6 +337,17 @@ function formatBytes(bytes: number): string {
   const kb = bytes / 1024;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
   return `${(kb / 1024).toFixed(2)} MB`;
+}
+
+function cleanErrorMessage(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 'Terjadi kesalahan koneksi.';
+  const stripped = trimmed.replace(/^ERR_[A-Z0-9_]+\s*[:\-–]?\s*/i, '').trim();
+  if (stripped) return stripped;
+  if (/ERR_HOST_OFFLINE/i.test(trimmed)) return 'Perangkat target sedang offline atau tidak terhubung ke internet.';
+  if (/ERR_AUTH_FAILED/i.test(trimmed)) return 'Autentikasi gagal. Periksa kembali ID perangkat.';
+  if (/ERR_HOST_BUSY/i.test(trimmed)) return 'Perangkat target sedang digunakan sesi lain.';
+  return 'Gagal terhubung ke perangkat target.';
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -409,6 +423,7 @@ export default function App() {
   const api = window.moremtaDesktop;
 
   const [tab, setTab] = useState<NavTab>('remote');
+  const [showSplash, setShowSplash] = useState(true);
   const [persisted, setPersisted] = useState<PersistedState | null>(null);
   const [hostStatus, setHostStatus] = useState<HostServerStatus>({
     running: false,
@@ -515,6 +530,11 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3500);
   };
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setShowSplash(false), 2000);
+    return () => window.clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     const theme = persisted?.settings.theme ?? 'dark';
@@ -1056,6 +1076,27 @@ export default function App() {
   };
   const isCompactPhonePopup = false;
 
+  if (showSplash) {
+    return (
+      <div className="relative flex h-screen w-screen flex-col items-center justify-center bg-[var(--bg-canvas)] text-[var(--ink-primary)] select-none">
+        <div className="flex flex-col items-center gap-4">
+          <div className="flex h-24 w-24 items-center justify-center rounded-[26px] bg-[#0B57D0] shadow-xl">
+            <MonitorSmartphone className="h-12 w-12 text-white" aria-hidden="true" />
+          </div>
+          <h1 className="text-[28px] font-bold tracking-tight">Moremta</h1>
+          <div className="mt-1 flex items-center gap-2">
+            <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-[var(--accent)] [animation-delay:-0.3s]" />
+            <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-[var(--accent)] [animation-delay:-0.15s]" />
+            <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-[var(--accent)]" />
+          </div>
+        </div>
+        <div className="absolute bottom-8 text-[13px] font-medium text-[var(--ink-muted)]">
+          Dikembangkan oleh Herta Devlabs
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]"
@@ -1151,8 +1192,9 @@ export default function App() {
             <button
               type="button"
               onClick={handleDisconnectNow}
-              className="btn-capsule-outline flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-semibold text-[var(--danger)]"
+              className="flex w-full items-center justify-center gap-2 rounded-full bg-red-600 px-4 py-2.5 text-[13px] font-semibold text-white shadow-sm transition-colors hover:bg-red-700 active:scale-95"
             >
+              <Power className="h-4 w-4" aria-hidden="true" />
               <span>{isEn ? 'Disconnect' : 'Putuskan Sesi'}</span>
             </button>
           </div>
@@ -1247,7 +1289,10 @@ export default function App() {
 
         {session.errorText && session.errorText !== dismissedErrorText && (
           <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-4 py-2.5 text-[12.5px] font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
-            <span className="min-w-0 flex-1">{session.errorText}</span>
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <AlertCircle className="h-4 w-4 shrink-0 text-red-500" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{cleanErrorMessage(session.errorText)}</span>
+            </div>
             <button
               type="button"
               onClick={() => setDismissedErrorText(session.errorText)}
@@ -2030,41 +2075,17 @@ export default function App() {
           <div className="flex flex-col gap-5">
             <section className="workspace-panel space-y-4 p-5">
               <h3 className="text-[15px] font-semibold text-[var(--accent)]">1. {isEn ? 'General' : 'Umum'}</h3>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div>
-                  <label htmlFor="pc-name" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
-                    {isEn ? 'PC Name' : 'Nama Perangkat'}
-                  </label>
-                  <input
-                    id="pc-name"
-                    type="text"
-                    value={persisted.settings.deviceName}
-                    onChange={(e) => updateSetting({ deviceName: e.target.value })}
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
-                  />
-                </div>
-                <div className="flex flex-col justify-end gap-2 pb-1">
-                  <label className="flex items-center gap-2.5 text-[13.5px] text-[var(--ink-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.minimizeToTray}
-                      onChange={(e) => updateSetting({ minimizeToTray: e.target.checked })}
-                    />
-                    <span>{isEn ? 'Minimize to System Tray on close' : 'Perkecil ke System Tray saat ditutup'}</span>
-                  </label>
-                  <label className="flex items-center gap-2.5 text-[13.5px] text-[var(--ink-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={persisted.settings.autoStartBackground !== false}
-                      onChange={(e) => updateSetting({ autoStartBackground: e.target.checked })}
-                    />
-                    <span>
-                      {isEn
-                        ? 'Auto-start silently in background (System Tray) with Windows'
-                        : 'Mulai otomatis di latar belakang (tanpa buka jendela) saat Windows menyala'}
-                    </span>
-                  </label>
-                </div>
+              <div>
+                <label htmlFor="pc-name" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
+                  {isEn ? 'PC Name' : 'Nama Perangkat'}
+                </label>
+                <input
+                  id="pc-name"
+                  type="text"
+                  value={persisted.settings.deviceName}
+                  onChange={(e) => updateSetting({ deviceName: e.target.value })}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+                />
               </div>
               <div className="flex items-center justify-between border-t border-[var(--border-row)] pt-3">
                 <div>
@@ -2156,29 +2177,8 @@ export default function App() {
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'PC Host Access' : 'Akses Host PC'}</h3>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={persisted.settings.hostEnabled}
-                    onChange={(e) => updateSetting({ hostEnabled: e.target.checked })}
-                  />
-                  <span>{isEn ? 'Allow other devices to control this PC via ID' : 'Izinkan PC ini dikontrol perangkat lain via ID'}</span>
-                </label>
-                <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={persisted.settings.hostViewOnly}
-                    onChange={(e) => updateSetting({ hostViewOnly: e.target.checked })}
-                  />
-                  <span>{isEn ? 'View-only mode when this PC is controlled' : 'Mode Lihat Saja saat PC ini dikontrol'}</span>
-                </label>
-                <p className="text-[12px] text-[var(--ink-muted)]">
-                  {isEn
-                    ? 'Direct personal mode: incoming connections connect immediately with no confirmation or password.'
-                    : 'Mode langsung pribadi: koneksi masuk langsung tersambung otomatis tanpa konfirmasi dan tanpa password.'}
-                </p>
-                <div className="space-y-2.5 border-t border-[var(--border-row)] pt-3">
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">3. {isEn ? 'PC Camera & Microphone' : 'Kamera & Mikrofon PC'}</h3>
+                <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
                       {isEn ? 'Default PC Camera & Mic' : 'Kamera & Mikrofon Default PC'}
@@ -2286,8 +2286,36 @@ export default function App() {
 
             <section className="workspace-panel space-y-3 p-5">
               <h3 className="text-[15px] font-semibold text-[var(--accent)]">5. {isEn ? 'File Transfer' : 'Transfer File'}</h3>
-              <div className="truncate font-mono text-[12px] text-[var(--ink-muted)]">
-                {persisted.settings.downloadDir}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] text-[var(--ink-muted)]">Lokasi Folder Simpan</div>
+                  <div className="truncate font-mono text-[12.5px] font-medium text-[var(--ink-primary)]">
+                    {persisted.settings.downloadDir}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await api?.pickDownloadDir();
+                      if (res?.ok && res.persisted) {
+                        setPersisted(res.persisted);
+                        showToast(`Folder simpan diubah ke: ${res.dir}`);
+                      }
+                    }}
+                    className="btn-capsule-primary flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Pilih Folder</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => api?.openDownloadDir()}
+                    className="btn-capsule-outline px-3 py-1.5 text-[12px] font-semibold"
+                  >
+                    Buka
+                  </button>
+                </div>
               </div>
               <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                 <input
@@ -2365,6 +2393,17 @@ export default function App() {
                   )}
                 </div>
               )}
+            </section>
+
+            <section className="workspace-panel space-y-2 p-5">
+              <h3 className="text-[15px] font-semibold text-[var(--accent)]">
+                7. {isEn ? 'About App' : 'Tentang Aplikasi'}
+              </h3>
+              <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                Moremta v{api?.appVersion || '3.9.5'}
+              </div>
+              <div className="text-[13px] text-[var(--ink-secondary)]">Dikembangkan oleh Herta Devlabs</div>
+              <div className="text-[13px] text-[var(--ink-secondary)]">Pengembang: Hamdani</div>
             </section>
           </div>
         )}

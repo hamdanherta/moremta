@@ -12,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '3.9.0';
+const APP_VERSION = '3.9.5';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -384,6 +384,19 @@ function registerIpc() {
     return true;
   });
 
+  ipcMain.handle('moremta:pick-download-dir', async () => {
+    if (!mainWindow) return { ok: false };
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Pilih Folder Simpan File Masuk Moremta',
+      defaultPath: store.getState().settings.downloadDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || result.filePaths.length === 0) return { ok: false };
+    const chosen = result.filePaths[0];
+    const persisted = store.updateSettings({ downloadDir: chosen });
+    return { ok: true, dir: chosen, persisted };
+  });
+
   ipcMain.handle('moremta:save-screenshot', async (_e, dataUrl: string) => {
     const dir = store.getState().settings.downloadDir;
     fs.mkdirSync(dir, { recursive: true });
@@ -618,7 +631,7 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow(!START_HIDDEN);
   setupTray();
-  applyAutoStartSetting(store.getState().settings.autoStartBackground !== false);
+  applyAutoStartSetting(true);
   wssHost.start();
   // Deteksi otomatis LAN (mDNS/UDP) dinonaktifkan sesuai mode murni ID 9 digit.
 

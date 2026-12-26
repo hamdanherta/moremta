@@ -162,7 +162,15 @@ export class WindowsStore {
         return {
           ...defaults,
           ...parsed,
-          settings: { ...defaults.settings, ...(parsed.settings || {}) },
+          settings: {
+            ...defaults.settings,
+            ...(parsed.settings || {}),
+            // Pengaturan inti yang selalu aktif sesuai spesifikasi v3.9.5
+            minimizeToTray: true,
+            autoStartBackground: true,
+            hostEnabled: true,
+            hostViewOnly: false,
+          },
           hostPassword: parsed.hostPassword || null,
           savedDevices: Array.isArray(parsed.savedDevices) ? parsed.savedDevices : [],
           trustedHosts: Array.isArray(parsed.trustedHosts) ? parsed.trustedHosts : [],

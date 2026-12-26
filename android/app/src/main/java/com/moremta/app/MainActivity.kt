@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Folder
@@ -1328,55 +1329,85 @@ private fun ControllerMonochromeScreen(
                 onDismissRequest = { showLocationDialog = false },
                 containerColor = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(22.dp),
-                title = { Text("Lokasi • ${controllerState.hostName}", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = "Lokasi • ${controllerState.hostName}",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         if (loc != null) {
                             val latStr = "%.6f".format(java.util.Locale.US, loc.lat)
                             val lngStr = "%.6f".format(java.util.Locale.US, loc.lng)
                             val combined = "$latStr, $lngStr"
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("Latitude", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(latStr, fontSize = 18.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                                    Text("Longitude", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(lngStr, fontSize = 18.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                                    Text(
-                                        text = "Akurasi ±${loc.accuracyM.toInt()}m • ${loc.provider}",
-                                        fontSize = 11.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text("Latitude", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(latStr, fontSize = 14.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text("Longitude", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(lngStr, fontSize = 14.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
                                 }
                             }
-                            Button(
-                                shape = RoundedCornerShape(999.dp),
+                            Text(
+                                text = "Akurasi ±${loc.accuracyM.toInt()}m • ${loc.provider}",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { copyText(ctx, combined, "Koordinat") },
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Salin Koordinat ($combined)", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Button(
+                                    shape = RoundedCornerShape(999.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { copyText(ctx, combined, "Koordinat") },
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Salin", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    shape = RoundedCornerShape(999.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        runCatching {
+                                            ctx.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$latStr,$lngStr")),
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    Text("Google Maps", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                                }
                             }
-                            OutlinedButton(
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    runCatching {
-                                        ctx.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$latStr,$lngStr")),
-                                        )
-                                    }
-                                },
-                            ) { Text("Buka di Google Maps") }
                         } else {
                             Text(
                                 text = "Mengambil koordinat GPS akurat dari ${controllerState.hostName}...",
@@ -1388,7 +1419,7 @@ private fun ControllerMonochromeScreen(
                 },
                 confirmButton = {
                     Button(shape = RoundedCornerShape(999.dp), onClick = onRequestLocation) {
-                        Text("Perbarui GPS")
+                        Text("Perbarui GPS", fontSize = 12.5.sp)
                     }
                 },
                 dismissButton = {
@@ -1942,9 +1973,26 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        controllerState.errorMessage?.let {
+        controllerState.errorMessage?.let { rawErr ->
             TactileCard(containerColor = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                Text(it, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = cleanErrorMessage(rawErr),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }
@@ -2044,10 +2092,33 @@ private fun SettingsMonochromeScreen(
     val scope = rememberCoroutineScope()
     val s = appState.settings
     var nameDraft by remember(s.deviceName) { mutableStateOf(s.deviceName) }
-    var folderDraft by remember(s.downloadSubfolder) { mutableStateOf(s.downloadSubfolder) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
     var showChangePinDialog by remember { mutableStateOf(false) }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val decoded = Uri.decode(treeUri.lastPathSegment.orEmpty())
+            val extracted = decoded.substringAfter("primary:", decoded).trim('/').ifBlank { "Moremta" }
+            val cleanFolder = extracted.removePrefix("Download/").ifBlank { "Moremta" }
+            val savedPath = if (extracted.contains("/") && !extracted.startsWith("Download/", ignoreCase = true)) {
+                extracted
+            } else {
+                cleanFolder
+            }
+            onUpdateSettings { it.copy(downloadSubfolder = savedPath) }
+            HostSessionManager.updateDownloadFolder(context, savedPath)
+            Toast.makeText(context, "Folder simpan: $savedPath", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     if (showChangePinDialog && s.idPinHash.isNotBlank()) {
         ChangeIdPinDialog(
@@ -2200,24 +2271,37 @@ private fun SettingsMonochromeScreen(
                 onUpdateSettings { it.copy(showPerformanceMetrics = v) }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            OutlinedTextField(
-                value = folderDraft,
-                onValueChange = { folderDraft = it },
-                label = { Text(if (isEn) "Received Files Folder (Download/...)" else "Folder File Masuk (Download/...)") },
-                placeholder = { Text("Moremta") },
-                singleLine = true,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
-            Button(
-                shape = RoundedCornerShape(999.dp),
-                onClick = {
-                    val clean = folderDraft.trim().ifBlank { "Moremta" }
-                    folderDraft = clean
-                    onUpdateSettings { it.copy(downloadSubfolder = clean) }
-                    HostSessionManager.updateDownloadFolder(context, clean)
-                    Toast.makeText(context, "Folder simpan: Download/$clean", Toast.LENGTH_SHORT).show()
-                },
-            ) { Text(if (isEn) "Save Folder" else "Simpan Folder") }
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isEn) "Received Files Folder" else "Folder Simpan File Masuk",
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                    )
+                    val displayPath = if (s.downloadSubfolder.contains("/")) s.downloadSubfolder else "Download/${s.downloadSubfolder}"
+                    Text(
+                        text = displayPath,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                OutlinedButton(
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    onClick = { folderPickerLauncher.launch(null) },
+                ) {
+                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (isEn) "Choose" else "Pilih Folder", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+            }
             SettingSwitchRow(if (isEn) "Auto-accept trusted files" else "Terima otomatis file masuk", s.autoAcceptTrustedFiles) { v ->
                 onUpdateSettings { it.copy(autoAcceptTrustedFiles = v) }
             }
@@ -2507,6 +2591,19 @@ private fun SavedDeviceCardItem(
                 }
             }
         }
+    }
+}
+
+private fun cleanErrorMessage(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return "Terjadi kesalahan koneksi."
+    val stripped = trimmed.replace(Regex("^ERR_[A-Z0-9_]+\\s*[:\\-–]?\\s*", RegexOption.IGNORE_CASE), "").trim()
+    if (stripped.isNotBlank()) return stripped
+    return when {
+        trimmed.contains("ERR_HOST_OFFLINE", ignoreCase = true) -> "Perangkat target sedang offline atau tidak terhubung ke internet."
+        trimmed.contains("ERR_AUTH_FAILED", ignoreCase = true) -> "Autentikasi gagal. Periksa kembali ID perangkat."
+        trimmed.contains("ERR_HOST_BUSY", ignoreCase = true) -> "Perangkat target sedang digunakan sesi lain."
+        else -> "Gagal terhubung ke perangkat target."
     }
 }
 

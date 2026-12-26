@@ -700,7 +700,14 @@ object HostSessionManager {
     }
 
     private fun resolveDownloadDir(ctx: Context, subfolder: String): File {
-        val clean = subfolder.trim().replace(Regex("[<>:\"|?*]+"), "").ifBlank { "Moremta" }
+        val clean = subfolder.trim().replace(Regex("[<>:\"|?*]+"), "").trim('/').ifBlank { "Moremta" }
+        val extRoot = runCatching { Environment.getExternalStorageDirectory() }.getOrNull()
+        if (extRoot != null && (clean.contains("/") || clean.equals("Download", ignoreCase = true) || clean.equals("Documents", ignoreCase = true))) {
+            val directCandidate = File(extRoot, clean)
+            if (directCandidate.exists() || directCandidate.mkdirs()) {
+                return directCandidate
+            }
+        }
         val publicDownloads = runCatching {
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         }.getOrNull()
