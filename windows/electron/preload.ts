@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '3.3.0',
+  appVersion: '3.3.1',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),

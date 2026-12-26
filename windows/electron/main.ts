@@ -12,7 +12,23 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '3.3.0';
+const APP_VERSION = '3.3.1';
+const START_HIDDEN = process.argv.includes('--hidden');
+
+function applyAutoStartSetting(enabled: boolean) {
+  if (!app.isPackaged) return;
+  try {
+    // Gunakan PORTABLE_EXECUTABLE_FILE untuk portable EXE agar Windows Startup menunjuk ke Moremta.exe asli (bukan folder temp!)
+    const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      path: exePath,
+      args: enabled ? ['--hidden'] : [],
+    });
+  } catch {
+    // ignore
+  }
+}
 
 function getTailscaleIpv4(): string | null {
   const ifaces = os.networkInterfaces();
@@ -94,12 +110,13 @@ function setupTray() {
   });
 }
 
-function createWindow() {
+function createWindow(showWindow = true) {
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 840,
     minWidth: 960,
     minHeight: 640,
+    show: showWindow,
     icon: createTrayIcon(),
     autoHideMenuBar: true,
     backgroundColor: '#0E131C',
@@ -147,6 +164,9 @@ function registerIpc() {
   ipcMain.handle('moremta:update-settings', (_e, partial) => {
     const next = store.updateSettings(partial);
     syncHostAdvertisement();
+    if (typeof partial?.autoStartBackground === 'boolean') {
+      applyAutoStartSetting(partial.autoStartBackground);
+    }
     return next;
   });
 
@@ -556,15 +576,9 @@ app.whenReady().then(() => {
   );
 
   registerIpc();
-  createWindow();
+  createWindow(!START_HIDDEN);
   setupTray();
-  if (app.isPackaged) {
-    try {
-      app.setLoginItemSettings({ openAtLogin: true });
-    } catch {
-      // ignore
-    }
-  }
+  applyAutoStartSetting(store.getState().settings.autoStartBackground !== false);
   wssHost.start();
   syncHostAdvertisement();
   discovery.start();

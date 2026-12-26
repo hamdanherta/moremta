@@ -38,6 +38,7 @@ export interface WindowsAppSettings {
   language: 'id' | 'en';
   theme: 'light' | 'dark' | 'system';
   minimizeToTray: boolean;
+  autoStartBackground: boolean;
   // 2. Keamanan (Controller & Host)
   requireSasFirstPair: boolean;
   viewOnlyDefault: boolean;
@@ -115,6 +116,7 @@ export class WindowsStore {
         language: 'id',
         theme: 'dark',
         minimizeToTray: true,
+        autoStartBackground: true,
         requireSasFirstPair: true,
         viewOnlyDefault: false,
         hostEnabled: true,

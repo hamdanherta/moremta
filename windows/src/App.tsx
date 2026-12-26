@@ -115,6 +115,7 @@ interface AppSettings {
   language: 'id' | 'en';
   theme: 'light' | 'dark' | 'system';
   minimizeToTray: boolean;
+  autoStartBackground?: boolean;
   requireSasFirstPair: boolean;
   viewOnlyDefault: boolean;
   hostEnabled: boolean;
@@ -2039,14 +2040,28 @@ export default function App() {
                     className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
                   />
                 </div>
-                <label className="flex items-center gap-2.5 self-end pb-2 text-[13.5px] text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={persisted.settings.minimizeToTray}
-                    onChange={(e) => updateSetting({ minimizeToTray: e.target.checked })}
-                  />
-                  <span>{isEn ? 'Minimize to System Tray' : 'Perkecil ke System Tray saat ditutup'}</span>
-                </label>
+                <div className="flex flex-col justify-end gap-2 pb-1">
+                  <label className="flex items-center gap-2.5 text-[13.5px] text-[var(--ink-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={persisted.settings.minimizeToTray}
+                      onChange={(e) => updateSetting({ minimizeToTray: e.target.checked })}
+                    />
+                    <span>{isEn ? 'Minimize to System Tray on close' : 'Perkecil ke System Tray saat ditutup'}</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 text-[13.5px] text-[var(--ink-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={persisted.settings.autoStartBackground !== false}
+                      onChange={(e) => updateSetting({ autoStartBackground: e.target.checked })}
+                    />
+                    <span>
+                      {isEn
+                        ? 'Auto-start silently in background (System Tray) with Windows'
+                        : 'Mulai otomatis di latar belakang (tanpa buka jendela) saat Windows menyala'}
+                    </span>
+                  </label>
+                </div>
               </div>
               <div className="flex items-center justify-between border-t border-[var(--border-row)] pt-3">
                 <div>
