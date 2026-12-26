@@ -48,6 +48,7 @@ class StandbyForegroundService : Service() {
         startForegroundSafe(notif, includeMedia)
         acquireKeepAliveLocks()
         HostSessionManager.ensureStandbyListening(this)
+        KeepAliveJobService.schedule(this)
         watchdogHandler.removeCallbacks(watchdogRunnable)
         watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
         return START_STICKY
@@ -125,26 +126,21 @@ class StandbyForegroundService : Service() {
     }
 
     private fun scheduleImmediateRestart() {
-        val restartIntent = Intent(applicationContext, StandbyForegroundService::class.java)
-        val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(
-                applicationContext,
-                4779,
-                restartIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        } else {
-            PendingIntent.getService(
-                applicationContext,
-                4779,
-                restartIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+        // Pakai PendingIntent.getBroadcast ke KeepAliveReceiver (SAH di background Android 14-16, tidak kena blokir getForegroundService!)
+        val wakeBroadcast = Intent(applicationContext, KeepAliveReceiver::class.java).apply {
+            action = KeepAliveReceiver.ACTION_WAKE_STANDBY
         }
+        val pi = PendingIntent.getBroadcast(
+            applicationContext,
+            4779,
+            wakeBroadcast,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         runCatching {
             val am = getSystemService(AlarmManager::class.java)
-            am?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 800L, pi)
+            am?.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pi)
         }
+        KeepAliveJobService.schedule(applicationContext)
     }
 
     private fun createChannel() {

@@ -1425,6 +1425,16 @@ export default function App() {
                             <MicOff className="h-3 w-3" aria-hidden="true" />
                           )}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                          title={session.privacyScreen ? 'Nyalakan Layar HP Target' : 'Gelapkan Layar HP Target'}
+                          className={`rounded-full p-1 ${
+                            session.privacyScreen ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <EyeOff className="h-3 w-3" aria-hidden="true" />
+                        </button>
                       </>
                     ) : (
                       <button
@@ -1593,6 +1603,17 @@ export default function App() {
                             <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
                           <span>{session.micEnabled !== false ? 'Mic On' : 'Mic Off'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
+                          title={isEn ? 'Darken Target Phone Screen' : 'Gelapkan Layar HP Target (butuh izin Overlay di HP)'}
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            session.privacyScreen ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{session.privacyScreen ? (isEn ? 'Screen Dark' : 'Layar Gelap') : isEn ? 'Darken Screen' : 'Gelapkan Layar'}</span>
                         </button>
                       </>
                     ) : (

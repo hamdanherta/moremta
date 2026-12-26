@@ -41,6 +41,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".capture.WakeActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="" />
+
         <service
             android:name=".capture.StandbyForegroundService"
             android:exported="false"
@@ -50,6 +58,20 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="lan_remote_standby" />
         </service>
+
+        <service
+            android:name=".capture.KeepAliveJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".capture.KeepAliveReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.moremta.app.ACTION_WAKE_STANDBY" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".capture.BootReceiver"

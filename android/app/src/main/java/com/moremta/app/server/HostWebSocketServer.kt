@@ -504,7 +504,7 @@ class HostWebSocketServer(
                             captureMode = callbacks.getCaptureMode(),
                             accessibilityActive = false,
                             viewOnly = true,
-                            privacyScreen = false,
+                            privacyScreen = callbacks.isPrivacyScreenActive(),
                             cameraFacing = callbacks.getCameraFacing(),
                             torchEnabled = callbacks.isTorchEnabled(),
                             micEnabled = callbacks.isMicEnabled(),

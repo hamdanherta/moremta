@@ -15,11 +15,15 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.view.Gravity
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
+import android.graphics.PixelFormat
 import com.moremta.app.data.ConnectionHistoryEntry
 import com.moremta.app.data.MoremtaStore
 import com.moremta.app.discovery.HostAdvertisementInfo
@@ -79,6 +83,52 @@ object HostSessionManager {
     @Volatile private var activePort: Int = ProtocolConstants.DEFAULT_PORT
     @Volatile private var certFingerprint: String = ""
     @Volatile private var privacyScreenActive: Boolean = false
+    private var privacyOverlayView: View? = null
+
+    fun isStandbyRunning(): Boolean = wsServer != null && wsServer?.isListening == true
+
+    /**
+     * Gelapkan / matikan lampu layar fisik HP saat dipantau dari PC lewat izin Overlay (SYSTEM_ALERT_WINDOW),
+     * tanpa perlu Layanan Aksesibilitas dan tanpa mematikan kamera/mikrofon!
+     */
+    private fun setAndroidPrivacyScreen(ctx: Context, enable: Boolean): Boolean {
+        if (enable && !Settings.canDrawOverlays(ctx)) {
+            privacyScreenActive = false
+            return false
+        }
+        privacyScreenActive = enable
+        mainHandler.post {
+            val wm = ctx.getSystemService(WindowManager::class.java) ?: return@post
+            if (!enable) {
+                privacyOverlayView?.let { v -> runCatching { wm.removeViewImmediate(v) } }
+                privacyOverlayView = null
+                return@post
+            }
+            if (privacyOverlayView != null) return@post
+            runCatching {
+                val view = View(ctx)
+                val params = WindowManager.LayoutParams(
+                    1,
+                    1,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF
+                }
+                wm.addView(view, params)
+                privacyOverlayView = view
+            }.onFailure {
+                Log.w(TAG, "Gagal pasang overlay gelapkan layar HP: ${it.message}")
+                privacyScreenActive = false
+            }
+        }
+        return privacyScreenActive
+    }
 
     private var transferCollectJob: Job? = null
 
@@ -154,8 +204,10 @@ object HostSessionManager {
                         override fun isAccessibilityActive(): Boolean = false
                         override fun isCaptureActive(): Boolean = cameraMicStreamer != null
                         override fun getCaptureMode(): String = "camera_mic"
-                        override fun isPrivacyScreenActive(): Boolean = false
-                        override fun onTogglePrivacyScreen(): Boolean = false
+                        override fun isPrivacyScreenActive(): Boolean = privacyScreenActive
+                        override fun onTogglePrivacyScreen(): Boolean {
+                            return setAndroidPrivacyScreen(ctx, !privacyScreenActive)
+                        }
                         override fun getCameraFacing(): String = cameraMicStreamer?.currentFacing ?: "back"
                         override fun isTorchEnabled(): Boolean = cameraMicStreamer?.torchEnabled ?: false
                         override fun isMicEnabled(): Boolean = cameraMicStreamer?.micEnabled ?: true
@@ -275,7 +327,10 @@ object HostSessionManager {
                                 )
                             }
                             sessionConnectedAtMs = 0L
-                            // Langsung matikan Kamera & Mikrofon HP saat controller memutus koneksi
+                            // Kembalikan kecerahan layar HP ke normal & matikan Kamera+Mic saat controller memutus koneksi
+                            if (privacyScreenActive) {
+                                setAndroidPrivacyScreen(ctx, false)
+                            }
                             cameraMicStreamer?.stop()
                             cameraMicStreamer = null
                             detachMediaProjectionOnly()

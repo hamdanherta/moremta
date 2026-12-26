@@ -1036,64 +1036,6 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Active Host Session Card (hanya muncul saat benar-benar sedang berbagi layar atau ada error — tidak ada IP blablabla!)
-        if (hostState.isRunning || hostState.errorMessage != null) {
-            TactileCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = if (isEn) "Active Session" else "Sesi Aktif",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = hostState.statusMessage,
-                        fontSize = 13.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    hostState.errorMessage?.let {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = it,
-                                fontSize = 12.5.sp,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
-                    if (hostState.isRunning) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = onSendClipboard,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Clipboard", maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
-                                onClick = onPickFileToSend,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(if (isEn) "Send File" else "Kirim File", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        Button(
-                            onClick = onStopHost,
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                        ) {
-                            Text(if (isEn) "Stop Screen Share" else "Hentikan Berbagi Layar", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-        }
-
         // Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet 4G/5G/beda Wi-Fi)
         TactileCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1966,63 +1908,9 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        // Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet)
-        TactileCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    if (isEn) "Connect via ID or Tailscale IP" else "Sambung via ID atau IP Tailscale",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
-                )
-                OutlinedTextField(
-                    value = targetIdDraft,
-                    onValueChange = { next ->
-                        val formatted = if (next.text.contains(".") || next.text.contains(":")) {
-                            next.text.filter { it.isDigit() || it == '.' || it == ':' }
-                        } else {
-                            formatTypingId9(next.text)
-                        }
-                        targetIdDraft = TextFieldValue(formatted, selection = TextRange(formatted.length))
-                    },
-                    label = { Text("ID 9 Digit / IP Tailscale (100.x.x.x)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    shape = RoundedCornerShape(999.dp),
-                    onClick = {
-                        val raw = targetIdDraft.text.trim()
-                        val ipMatch = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").matchEntire(raw)
-                        if (ipMatch != null) {
-                            val ip = ipMatch.groupValues[1]
-                            val port = ipMatch.groupValues[2].toIntOrNull() ?: ProtocolConstants.DEFAULT_PORT
-                            onConnect(ip, port, "ip", null, null)
-                            return@Button
-                        }
-                        val digits = CryptoUtils.normalizeDeviceId9(raw)
-                        if (digits == myDeviceId9) {
-                            Toast.makeText(
-                                ctx,
-                                if (isEn) "That is this phone's own ID. Enter another device's ID." else "ID ini milik HP Anda sendiri. Masukkan ID 9 digit perangkat lain.",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                            return@Button
-                        }
-                        val match = discoveredDevices.firstOrNull { it.id == digits }
-                        if (match != null) {
-                            onConnect(match.ip, match.port, "id", match.id, null)
-                        } else {
-                            // Otomatis lewat Cloudflare Internet Relay jika tidak di Wi-Fi yang sama!
-                            onConnect("relay", 443, "relay", digits, null)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                ) {
-                    Text(if (isEn) "Connect by ID" else "Hubungkan via ID")
-                }
-                controllerState.errorMessage?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
-                }
+        controllerState.errorMessage?.let {
+            TactileCard(containerColor = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                Text(it, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.5.sp, modifier = Modifier.padding(14.dp))
             }
         }
     }
