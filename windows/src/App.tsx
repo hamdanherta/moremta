@@ -438,6 +438,7 @@ export default function App() {
   const [availableMics, setAvailableMics] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string; avatar: string } | null>(null);
   const [onlineMap, setOnlineMap] = useState<Record<string, boolean>>({});
+  const [isRefreshingOnline, setIsRefreshingOnline] = useState(false);
   const [idUnlocked, setIdUnlocked] = useState(false);
   const [pendingPinAction, setPendingPinAction] = useState<(() => void) | null>(null);
   const [unlockPinInput, setUnlockPinInput] = useState('');
@@ -697,6 +698,20 @@ export default function App() {
       refreshMediaDevices(false);
     }
   }, [tab]);
+
+  const refreshOnlineStatus = async () => {
+    if (!api || !persisted?.savedDevices?.length) return;
+    setIsRefreshingOnline(true);
+    try {
+      const ids = persisted.savedDevices.map((d) => d.deviceId9);
+      const res = await api.checkOnlineStatus(ids);
+      if (res?.status) {
+        setOnlineMap(res.status);
+      }
+    } finally {
+      setIsRefreshingOnline(false);
+    }
+  };
 
   // Polling status Online/Offline via Cloudflare Relay setiap 15 detik
   useEffect(() => {
@@ -1397,6 +1412,16 @@ export default function App() {
                     <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
                       {isEn ? 'Saved Devices' : 'Perangkat Tersimpan'}
                     </h3>
+                    <button
+                      type="button"
+                      onClick={refreshOnlineStatus}
+                      disabled={isRefreshingOnline}
+                      title={isEn ? 'Refresh Online/Offline status' : 'Segarkan status Online/Offline'}
+                      aria-label={isEn ? 'Refresh Online/Offline status' : 'Segarkan status Online/Offline'}
+                      className="btn-capsule-outline flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] hover:text-[var(--accent)]"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${isRefreshingOnline ? 'animate-spin text-[var(--accent)]' : ''}`} aria-hidden="true" />
+                    </button>
                   </div>
 
                   {savedDevices.length === 0 ? (

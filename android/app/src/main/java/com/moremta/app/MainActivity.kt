@@ -353,6 +353,8 @@ private fun MoremtaMainApp(
     var idUnlocked by remember { mutableStateOf(false) }
     var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var onlineMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var onlineRefreshTick by remember { mutableIntStateOf(0) }
+    var isRefreshingOnline by remember { mutableStateOf(false) }
 
     val requireIdPin: (() -> Unit) -> Unit = { action ->
         if (idUnlocked || appState.settings.idPinHash.isBlank()) {
@@ -362,17 +364,20 @@ private fun MoremtaMainApp(
         }
     }
 
-    LaunchedEffect(appState.savedDevices) {
+    LaunchedEffect(appState.savedDevices, onlineRefreshTick) {
         val ids = appState.savedDevices.map { it.deviceId9 }
         if (ids.isEmpty()) {
             onlineMap = emptyMap()
+            isRefreshingOnline = false
             return@LaunchedEffect
         }
         while (true) {
+            isRefreshingOnline = true
             val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 DeviceTelemetryHelper.fetchOnlineStatus(ids)
             }
             if (res.isNotEmpty()) onlineMap = res
+            isRefreshingOnline = false
             delay(15_000L)
         }
     }
@@ -641,6 +646,8 @@ private fun MoremtaMainApp(
                         hostState = hostState,
                         discoveredDevices = discoveredDevices,
                         onlineMap = onlineMap,
+                        isRefreshingOnline = isRefreshingOnline,
+                        onRefreshOnline = { onlineRefreshTick++ },
                         idUnlocked = idUnlocked,
                         cameraGranted = cameraGranted,
                         micGranted = micGranted,
@@ -838,6 +845,8 @@ private fun HostMonochromeScreen(
     hostState: HostRuntimeUiState,
     discoveredDevices: List<DiscoveredDevice>,
     onlineMap: Map<String, Boolean>,
+    isRefreshingOnline: Boolean,
+    onRefreshOnline: () -> Unit,
     idUnlocked: Boolean,
     cameraGranted: Boolean,
     micGranted: Boolean,
@@ -1044,12 +1053,30 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Perangkat Tersimpan (layout 2-baris rapi, tidak sempit/terpotong!)
-        Text(
-            text = if (isEn) "Saved Devices (${appState.savedDevices.size})" else "Perangkat Tersimpan (${appState.savedDevices.size})",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+        // Perangkat Tersimpan + Tombol Ikon Refresh Status Online/Offline di pojok kanan
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (isEn) "Saved Devices (${appState.savedDevices.size})" else "Perangkat Tersimpan (${appState.savedDevices.size})",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            IconButton(
+                onClick = onRefreshOnline,
+                enabled = !isRefreshingOnline,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Segarkan status online",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
         if (appState.savedDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
