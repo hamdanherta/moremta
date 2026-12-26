@@ -16,7 +16,6 @@ import {
   Keyboard,
   Lock,
   MapPin,
-  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
@@ -24,8 +23,6 @@ import {
   MonitorSmartphone,
   Moon,
   Pencil,
-  PictureInPicture2,
-  Pin,
   QrCode,
   RefreshCw,
   RotateCw,
@@ -486,8 +483,6 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [isPhoneWindowMode, setIsPhoneWindowMode] = useState(false);
-  const [phoneWindowPinned, setPhoneWindowPinned] = useState(true);
   const [previewRotation, setPreviewRotation] = useState<0 | 90 | 180 | 270>(0);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [dismissedErrorText, setDismissedErrorText] = useState<string | null>(null);
@@ -541,20 +536,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [session.errorText]);
 
-  useEffect(() => {
-    if (session.status !== 'connected' && isPhoneWindowMode) {
-      setIsPhoneWindowMode(false);
-      api?.setPhoneWindowMode(false, false);
-    }
-  }, [session.status, isPhoneWindowMode, api]);
-
   // Pastikan H264WebCodecsPlayer selalu menempel ke <canvas> yang sedang tampil (anti layar hitam!)
   useEffect(() => {
     if (canvasRef.current && playerRef.current && playerRef.current.getCanvas() !== canvasRef.current) {
       playerRef.current.setCanvas(canvasRef.current);
       api?.sendVideoControl({ action: 'request_keyframe' });
     }
-  }, [session.status, isPhoneWindowMode, tab, api]);
+  }, [session.status, tab, api]);
 
   useEffect(() => {
     playerRef.current?.setRotation(previewRotation);
@@ -1033,10 +1021,6 @@ export default function App() {
   const handleDisconnectNow = () => {
     disconnectingRef.current = true;
     playerRef.current?.reset();
-    if (isPhoneWindowMode) {
-      setIsPhoneWindowMode(false);
-      api?.setPhoneWindowMode(false, false);
-    }
     setShowChatPanel(false);
     setShowShortcutsBar(false);
     setSession((prev) => ({
@@ -1070,8 +1054,7 @@ export default function App() {
     setTargetIdInput(formatId9(dev.deviceId9));
     api?.connectById(dev.deviceId9);
   };
-  // Mode layar penuh dihapus; hanya Mode Ringkas (default) dan Mode Jendela HP (pop-out)
-  const isCompactPhonePopup = tab === 'remote' && session.status === 'connected' && isPhoneWindowMode;
+  const isCompactPhonePopup = false;
 
   return (
     <div
@@ -1396,7 +1379,6 @@ export default function App() {
                         <thead>
                           <tr className="border-b border-[var(--border-row)] text-[12px] font-medium text-[var(--ink-muted)]">
                             <th className="pb-3 font-medium">{isEn ? 'Device Name' : 'Nama Perangkat'}</th>
-                            <th className="pb-3 font-medium">ID 9 Digit</th>
                             <th className="pb-3 text-right font-medium">{isEn ? 'Action' : 'Aksi'}</th>
                           </tr>
                         </thead>
@@ -1426,9 +1408,6 @@ export default function App() {
                                       {isOnline ? 'Online' : 'Offline'}
                                     </span>
                                   </div>
-                                </td>
-                                <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
-                                  {formatId9(dev.deviceId9)}
                                 </td>
                                 <td className="py-3 text-right">
                                   <div className="inline-flex items-center gap-1.5">
@@ -1475,188 +1454,8 @@ export default function App() {
                   )}
                 </section>
               </>
-            ) : isPhoneWindowMode ? (
-              /* MODE JENDELA HP (Pop-out Floating Phone Window — geser bebas, drag-drop file & navbar bawah SELALU tampil!) */
-              <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-[var(--surface-panel)] p-2 shadow-lg">
-                <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-row)] pb-1.5">
-                  <span className="truncate text-[12px] font-bold text-[var(--ink-primary)]">
-                    {session.hostName}
-                    {typeof session.batteryPercent === 'number' && session.batteryPercent >= 0 ? ` • ${session.batteryPercent}%` : ''}
-                    {showMetrics ? ` • ${stats.fps} FPS` : ''}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextPin = !phoneWindowPinned;
-                        setPhoneWindowPinned(nextPin);
-                        api?.setPhoneWindowMode(true, nextPin);
-                      }}
-                      title={phoneWindowPinned ? 'Lepas Always-on-Top' : 'Sematkan di Atas Aplikasi Lain'}
-                      className={`rounded-full p-1 ${
-                        phoneWindowPinned ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
-                      }`}
-                    >
-                      <Pin className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                    {session.hostPlatform === 'android' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api?.sendVideoControl({
-                              action: 'set_camera_facing',
-                              facing: session.cameraFacing === 'front' ? 'back' : 'front',
-                            })
-                          }
-                          title="Ganti Kamera Depan / Belakang"
-                          className="btn-capsule-outline rounded-full p-1"
-                        >
-                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => api?.sendVideoControl({ action: 'toggle_torch' })}
-                          title="Senter / Flash HP"
-                          className={`rounded-full p-1 ${
-                            session.torchEnabled ? 'bg-amber-500 text-white' : 'btn-capsule-outline'
-                          }`}
-                        >
-                          <Flashlight className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            api?.sendVideoControl({
-                              action: 'set_mic_enabled',
-                              enabled: session.micEnabled === false,
-                            })
-                          }
-                          title="Mikrofon HP"
-                          className={`rounded-full p-1 ${
-                            session.micEnabled !== false ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
-                          }`}
-                        >
-                          {session.micEnabled !== false ? (
-                            <Mic className="h-3 w-3" aria-hidden="true" />
-                          ) : (
-                            <MicOff className="h-3 w-3" aria-hidden="true" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPreviewRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
-                          title="Putar Preview (Portrait / Landscape)"
-                          className="btn-capsule-outline rounded-full p-1"
-                        >
-                          <RotateCw className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowLocationModal(true);
-                            api?.sendVideoControl({ action: 'request_location' });
-                          }}
-                          title="Lacak Lokasi GPS HP"
-                          className="btn-capsule-outline rounded-full p-1"
-                        >
-                          <MapPin className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            api?.sendVideoControl({ action: 'lock_device' });
-                            showToast('Perintah kunci layar dikirim.');
-                          }}
-                          title="Kunci Layar HP Jarak Jauh"
-                          className="btn-capsule-outline rounded-full p-1"
-                        >
-                          <Lock className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
-                          title={session.privacyScreen ? 'Nyalakan Layar HP Target' : 'Gelapkan Layar HP Target'}
-                          className={`rounded-full p-1 ${
-                            session.privacyScreen ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
-                          }`}
-                        >
-                          <EyeOff className="h-3 w-3" aria-hidden="true" />
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
-                        title={session.privacyScreen ? 'Nyalakan Layar PC Target' : 'Gelapkan Layar PC Target'}
-                        className={`rounded-full p-1 ${
-                          session.privacyScreen ? 'bg-[var(--accent)] text-white' : 'btn-capsule-outline'
-                        }`}
-                      >
-                        <EyeOff className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => api?.pickAndSendFile()}
-                      title="Kirim File ke HP"
-                      className="btn-capsule-outline rounded-full p-1"
-                    >
-                      <Upload className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsPhoneWindowMode(false);
-                        api?.setPhoneWindowMode(false, false);
-                      }}
-                      title="Kembali ke Mode Ringkas"
-                      className="btn-capsule-outline rounded-full p-1"
-                    >
-                      <Maximize2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDisconnectNow}
-                      className="rounded-full bg-[var(--danger)] px-2.5 py-0.5 text-[11px] font-bold text-white"
-                    >
-                      Putus
-                    </button>
-                  </div>
-                </div>
-                <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-xl bg-slate-950 p-1">
-                  <canvas
-                    ref={canvasRef}
-                    onPointerDown={handleCanvasPointerDown}
-                    onPointerMove={handleCanvasPointerMove}
-                    onPointerUp={handleCanvasPointerUp}
-                    onPointerCancel={handleCanvasPointerCancel}
-                    onWheel={handleCanvasWheel}
-                    className="max-h-full max-w-full object-contain"
-                  />
-                </div>
-                {session.hostPlatform === 'windows' && (
-                  <div className="mt-1.5 flex shrink-0 items-center justify-between gap-1 border-t border-[var(--border-row)] pt-1.5">
-                    {[
-                      { action: 'win', label: 'Win' },
-                      { action: 'alt+tab', label: 'Alt+Tab' },
-                      { action: 'win+d', label: 'Desktop' },
-                    ].map((btn) => (
-                      <button
-                        key={btn.action}
-                        type="button"
-                        disabled={session.viewOnly}
-                        onClick={() => api?.sendKey({ kind: 'combo', action: btn.action })}
-                        className="btn-capsule-outline flex-1 py-1.5 text-[11px] font-semibold"
-                      >
-                        {btn.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
             ) : (
-              /* LIVE CONNECTED STAGE (Mode Ringkas — tanpa mode layar penuh, cukup Ringkas & Jendela HP) */
+              /* LIVE CONNECTED STAGE */
               <section className="workspace-panel flex min-h-0 flex-1 flex-col overflow-hidden p-3">
                 {/* Stage Action Toolbar */}
                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-row)] pb-2.5">
@@ -1680,11 +1479,6 @@ export default function App() {
                           <Battery className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
                         <span>{session.batteryPercent}%</span>
-                      </span>
-                    )}
-                    {session.viewOnly && (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
-                        {isEn ? 'View Only' : 'Lihat Saja'}
                       </span>
                     )}
                     {showMetrics && (
@@ -1900,18 +1694,6 @@ export default function App() {
                     >
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{isEn ? 'Send File' : 'Kirim File'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsPhoneWindowMode(true);
-                        api?.setPhoneWindowMode(true, phoneWindowPinned);
-                      }}
-                      title={isEn ? 'Pop-out Floating Phone Window' : 'Mode Jendela HP Mengambang (bisa geser & drag-drop file)'}
-                      className="btn-capsule-outline flex items-center gap-1 px-2.5 py-1 text-[12px] font-semibold text-[var(--accent)]"
-                    >
-                      <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{isEn ? 'Phone Window' : 'Jendela HP'}</span>
                     </button>
                     <button
                       type="button"
@@ -2770,69 +2552,101 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: LOKASI PERANGKAT (OPENSTREETMAP EMBED + GOOGLE MAPS LINK) */}
+      {/* MODAL: LOKASI PERANGKAT (KOORDINAT LATITUDE & LONGITUDE AKURAT + SALIN CEPAT) */}
       {showLocationModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
-          <div className="modal-enter workspace-panel flex w-full max-w-2xl flex-col gap-3 p-5">
+          <div className="modal-enter workspace-panel flex w-full max-w-md flex-col gap-4 p-6">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
                   {isEn ? `Device Location • ${session.hostName}` : `Lokasi Perangkat • ${session.hostName}`}
                 </h2>
-                {session.remoteLocation ? (
-                  <p className="tabular-nums font-mono text-[12px] text-[var(--ink-muted)]">
-                    {session.remoteLocation.lat.toFixed(6)}, {session.remoteLocation.lng.toFixed(6)} • Akurasi ±
-                    {Math.round(session.remoteLocation.accuracyM)}m ({session.remoteLocation.provider})
-                  </p>
-                ) : (
-                  <p className="text-[12.5px] text-[var(--ink-muted)]">
-                    Sedang mengambil titik lokasi GPS akurat dari perangkat target...
-                  </p>
-                )}
+                <p className="text-[12px] text-[var(--ink-muted)]">
+                  Koordinat GPS akurat perangkat target
+                </p>
               </div>
-              <div className="flex items-center gap-2">
-                {session.remoteLocation && (
+              <button
+                type="button"
+                onClick={() => setShowLocationModal(false)}
+                className="btn-capsule-outline px-3.5 py-1 text-[12px] font-semibold"
+              >
+                Tutup
+              </button>
+            </div>
+
+            {session.remoteLocation ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+                    <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">Latitude</div>
+                    <div className="tabular-nums mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)]">
+                      {session.remoteLocation.lat.toFixed(6)}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+                    <div className="text-[11px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">Longitude</div>
+                    <div className="tabular-nums mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)]">
+                      {session.remoteLocation.lng.toFixed(6)}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2.5">
+                  <div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">Koordinat (Lat, Lng)</div>
+                    <div className="tabular-nums font-mono text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                      {session.remoteLocation.lat.toFixed(6)}, {session.remoteLocation.lng.toFixed(6)}
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                    ±{Math.round(session.remoteLocation.accuracyM)}m • {session.remoteLocation.provider}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const coord = `${session.remoteLocation!.lat.toFixed(6)}, ${session.remoteLocation!.lng.toFixed(6)}`;
+                      navigator.clipboard?.writeText(coord);
+                      showToast(`Koordinat disalin: ${coord}`);
+                    }}
+                    className="btn-capsule-primary flex-1 py-2 text-[12.5px] font-semibold"
+                  >
+                    Salin Koordinat
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
                       api?.openExternal(
-                        `https://maps.google.com/?q=${session.remoteLocation!.lat},${session.remoteLocation!.lng}`,
+                        `https://maps.google.com/?q=${session.remoteLocation!.lat.toFixed(6)},${session.remoteLocation!.lng.toFixed(6)}`,
                       )
                     }
-                    className="btn-capsule-outline px-3 py-1.5 text-[12px] font-semibold"
+                    className="btn-capsule-outline px-4 py-2 text-[12.5px] font-semibold"
                   >
                     Buka Google Maps
                   </button>
-                )}
+                </div>
                 <button
                   type="button"
                   onClick={() => api?.sendVideoControl({ action: 'request_location' })}
-                  className="btn-capsule-outline px-3 py-1.5 text-[12px] font-semibold"
+                  className="btn-capsule-outline w-full py-1.5 text-[12px] font-semibold"
                 >
                   Perbarui GPS
                 </button>
+              </div>
+            ) : (
+              <div className="space-y-3 py-6 text-center">
+                <p className="text-[13px] text-[var(--ink-muted)]">
+                  Sedang mengambil titik koordinat GPS akurat dari {session.hostName}...
+                </p>
                 <button
                   type="button"
-                  onClick={() => setShowLocationModal(false)}
-                  className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
+                  onClick={() => api?.sendVideoControl({ action: 'request_location' })}
+                  className="btn-capsule-outline px-4 py-1.5 text-[12px] font-semibold"
                 >
-                  Tutup
+                  Minta Ulang GPS
                 </button>
               </div>
-            </div>
-            <div className="h-[400px] w-full overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-              {session.remoteLocation ? (
-                <iframe
-                  title="Peta Lokasi Perangkat"
-                  className="h-full w-full border-0"
-                  src={`https://www.openstreetmap.org/export/embed.html?bbox=${session.remoteLocation.lng - 0.004}%2C${session.remoteLocation.lat - 0.003}%2C${session.remoteLocation.lng + 0.004}%2C${session.remoteLocation.lat + 0.003}&layer=mapnik&marker=${session.remoteLocation.lat}%2C${session.remoteLocation.lng}`}
-                />
-              ) : (
-                <div className="flex h-full items-center justify-center text-[13px] text-[var(--ink-muted)]">
-                  Menunggu koordinat dari {session.hostName}...
-                </div>
-              )}
-            </div>
+            )}
           </div>
         </div>
       )}

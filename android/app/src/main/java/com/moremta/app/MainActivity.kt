@@ -1330,51 +1330,56 @@ private fun ControllerMonochromeScreen(
                 shape = RoundedCornerShape(22.dp),
                 title = { Text("Lokasi • ${controllerState.hostName}", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (loc != null) {
-                            val osmEmbedUrl = "https://www.openstreetmap.org/export/embed.html?bbox=${loc.lng - 0.004}%2C${loc.lat - 0.003}%2C${loc.lng + 0.004}%2C${loc.lat + 0.003}&layer=mapnik&marker=${loc.lat}%2C${loc.lng}"
-                            val osmHtml = "<!doctype html><html><body style='margin:0;padding:0;overflow:hidden;'><iframe width='100%' height='100%' frameborder='0' style='border:0;width:100vw;height:100vh;' src='$osmEmbedUrl'></iframe></body></html>"
-                            Text(
-                                text = "${"%.6f".format(loc.lat)}, ${"%.6f".format(loc.lng)} (±${loc.accuracyM.toInt()}m • ${loc.provider})",
-                                fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            AndroidView(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(220.dp)
-                                    .clip(RoundedCornerShape(14.dp)),
-                                factory = { webCtx ->
-                                    WebView(webCtx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        webViewClient = WebViewClient()
-                                        tag = osmEmbedUrl
-                                        loadDataWithBaseURL("https://www.openstreetmap.org", osmHtml, "text/html", "UTF-8", null)
-                                    }
-                                },
-                                update = { wv ->
-                                    if (wv.tag != osmEmbedUrl) {
-                                        wv.tag = osmEmbedUrl
-                                        wv.loadDataWithBaseURL("https://www.openstreetmap.org", osmHtml, "text/html", "UTF-8", null)
-                                    }
-                                },
-                            )
+                            val latStr = "%.6f".format(java.util.Locale.US, loc.lat)
+                            val lngStr = "%.6f".format(java.util.Locale.US, loc.lng)
+                            val combined = "$latStr, $lngStr"
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("Latitude", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(latStr, fontSize = 18.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                    Text("Longitude", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(lngStr, fontSize = 18.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                    Text(
+                                        text = "Akurasi ±${loc.accuracyM.toInt()}m • ${loc.provider}",
+                                        fontSize = 11.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Button(
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { copyText(ctx, combined, "Koordinat") },
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Salin Koordinat ($combined)", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                             OutlinedButton(
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     runCatching {
                                         ctx.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=${loc.lat},${loc.lng}")),
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$latStr,$lngStr")),
                                         )
                                     }
                                 },
                             ) { Text("Buka di Google Maps") }
                         } else {
                             Text(
-                                text = "Mengambil koordinat lokasi dari ${controllerState.hostName}...",
+                                text = "Mengambil koordinat GPS akurat dari ${controllerState.hostName}...",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1383,7 +1388,7 @@ private fun ControllerMonochromeScreen(
                 },
                 confirmButton = {
                     Button(shape = RoundedCornerShape(999.dp), onClick = onRequestLocation) {
-                        Text("Perbarui")
+                        Text("Perbarui GPS")
                     }
                 },
                 dismissButton = {
@@ -2470,13 +2475,6 @@ private fun SavedDeviceCardItem(
                             }
                         }
                     }
-                    Text(
-                        text = "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
-                        fontSize = 12.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
             Row(

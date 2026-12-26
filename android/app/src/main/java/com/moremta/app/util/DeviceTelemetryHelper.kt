@@ -117,10 +117,11 @@ object DeviceTelemetryHelper {
         }
 
         val providers = buildList {
+            // Prioritaskan GPS satelit terlebih dulu agar akurasi maksimal (meter), lalu Fused & Network
+            if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) add(LocationManager.GPS_PROVIDER)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.allProviders.contains(LocationManager.FUSED_PROVIDER)) {
                 add(LocationManager.FUSED_PROVIDER)
             }
-            if (lm.allProviders.contains(LocationManager.GPS_PROVIDER)) add(LocationManager.GPS_PROVIDER)
             if (lm.allProviders.contains(LocationManager.NETWORK_PROVIDER)) add(LocationManager.NETWORK_PROVIDER)
         }
 
