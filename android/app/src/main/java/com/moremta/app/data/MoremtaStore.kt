@@ -75,6 +75,7 @@ data class AppSettings(
     // 6. Transfer File
     val autoAcceptTrustedFiles: Boolean = false,
     val downloadSubfolder: String = "Moremta",
+    val downloadTreeUri: String = "",
     // 7. Keamanan PIN ID & Onboarding (v3.7.0)
     val idPinHash: String = "",
     val onboardingCompleted: Boolean = false,

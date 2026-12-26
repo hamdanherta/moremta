@@ -1,5 +1,8 @@
 package com.moremta.app.server
 
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import com.moremta.app.BuildConfig
 import com.moremta.app.capture.EncodedVideoConfig
@@ -60,6 +63,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Memungkinkan Laptop/HP lain terhubung lewat internet (4G/5G/Wi-Fi beda) cukup pakai ID 9 digit!
  */
 class RelayHostClient(
+    private val context: Context,
     private val relayBaseUrl: String,
     private val store: MoremtaStore,
     private val certFingerprint: String,
@@ -370,12 +374,7 @@ class RelayHostClient(
                     )
                     return
                 }
-                if (!stream.tempFile.renameTo(stream.finalFile)) {
-                    runCatching {
-                        stream.tempFile.copyTo(stream.finalFile, overwrite = true)
-                        stream.tempFile.delete()
-                    }
-                }
+                val savedLabel = saveFinalFileToDestination(stream.tempFile, stream.finalFile, stream.fileName)
                 DirectFileTransferBus.emitUpdate(
                     DirectFileTransferUi(
                         transferId = complete.transferId,
@@ -385,7 +384,7 @@ class RelayHostClient(
                         sizeBytes = stream.sizeBytes,
                         bytesTransferred = stream.sizeBytes,
                         status = "completed",
-                        savedPath = stream.finalFile.absolutePath,
+                        savedPath = savedLabel,
                     ),
                 )
                 sendEnvelope(
@@ -503,6 +502,36 @@ class RelayHostClient(
                 }
             }
         }
+    }
+
+    private fun saveFinalFileToDestination(tempFile: File, fallbackFinal: File, fileName: String): String {
+        val treeUriStr = store.state.value.settings.downloadTreeUri
+        if (treeUriStr.isNotBlank()) {
+            val savedViaSaf = runCatching {
+                val treeUri = Uri.parse(treeUriStr)
+                val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+                val createdUri = DocumentsContract.createDocument(
+                    context.contentResolver,
+                    parentDocUri,
+                    "application/octet-stream",
+                    fileName,
+                ) ?: return@runCatching null
+                context.contentResolver.openOutputStream(createdUri)?.use { out ->
+                    FileInputStream(tempFile).use { inp -> inp.copyTo(out) }
+                } ?: return@runCatching null
+                runCatching { tempFile.delete() }
+                store.state.value.settings.downloadSubfolder.ifBlank { fileName }
+            }.getOrNull()
+            if (savedViaSaf != null) return savedViaSaf
+        }
+        if (!tempFile.renameTo(fallbackFinal)) {
+            runCatching {
+                tempFile.copyTo(fallbackFinal, overwrite = true)
+                tempFile.delete()
+            }
+        }
+        return fallbackFinal.absolutePath
     }
 
     private fun computeSha256(file: File): String {

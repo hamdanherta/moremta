@@ -428,6 +428,7 @@ object HostSessionManager {
                 // Mulai koneksi outbound ke Cloudflare Relay agar terhubung murni via ID 9 digit (tanpa deteksi otomatis LAN)!
                 relayHostClient?.stop()
                 relayHostClient = RelayHostClient(
+                    context = ctx,
                     relayBaseUrl = RelayHostClient.DEFAULT_RELAY_URL,
                     store = store,
                     certFingerprint = certFingerprint,

@@ -528,8 +528,13 @@ private fun MoremtaMainApp(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else if (isDone) {
+                        val folderLabel = if (appState.settings.downloadTreeUri.isNotBlank()) {
+                            "Penyimpanan Internal/${appState.settings.downloadSubfolder}"
+                        } else {
+                            "Download/${appState.settings.downloadSubfolder}"
+                        }
                         Text(
-                            text = if (modal.direction == "incoming") "File tersimpan di folder Download/${appState.settings.downloadSubfolder}." else "File berhasil terkirim & terverifikasi.",
+                            text = if (modal.direction == "incoming") "File tersimpan di folder $folderLabel." else "File berhasil terkirim & terverifikasi.",
                             fontSize = 12.5.sp,
                             color = Color(0xFF10B981),
                             fontWeight = FontWeight.Medium,
@@ -2382,15 +2387,9 @@ private fun SettingsMonochromeScreen(
             }
             val decoded = Uri.decode(treeUri.lastPathSegment.orEmpty())
             val extracted = decoded.substringAfter("primary:", decoded).trim('/').ifBlank { "Moremta" }
-            val cleanFolder = extracted.removePrefix("Download/").ifBlank { "Moremta" }
-            val savedPath = if (extracted.contains("/") && !extracted.startsWith("Download/", ignoreCase = true)) {
-                extracted
-            } else {
-                cleanFolder
-            }
-            onUpdateSettings { it.copy(downloadSubfolder = savedPath) }
-            HostSessionManager.updateDownloadFolder(context, savedPath)
-            Toast.makeText(context, "Folder simpan: $savedPath", Toast.LENGTH_SHORT).show()
+            onUpdateSettings { it.copy(downloadSubfolder = extracted, downloadTreeUri = treeUri.toString()) }
+            HostSessionManager.updateDownloadFolder(context, extracted)
+            Toast.makeText(context, "Folder simpan: Penyimpanan Internal/$extracted", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2533,7 +2532,13 @@ private fun SettingsMonochromeScreen(
                         fontWeight = FontWeight.Medium,
                         fontSize = 13.5.sp,
                     )
-                    val displayPath = if (s.downloadSubfolder.contains("/")) s.downloadSubfolder else "Download/${s.downloadSubfolder}"
+                    val displayPath = if (s.downloadTreeUri.isNotBlank()) {
+                        "Penyimpanan Internal/${s.downloadSubfolder}"
+                    } else if (s.downloadSubfolder.contains("/")) {
+                        s.downloadSubfolder
+                    } else {
+                        "Download/${s.downloadSubfolder}"
+                    }
                     Text(
                         text = displayPath,
                         fontSize = 12.sp,
