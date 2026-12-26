@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '4.0.0',
+  appVersion: '4.5.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -60,6 +60,8 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
 
   sendClipboard: () => ipcRenderer.invoke('moremta:clipboard-send'),
   pickAndSendFile: () => ipcRenderer.invoke('moremta:pick-and-send-file'),
+  sendFileToDevice: (deviceId9: string, deviceName: string) =>
+    ipcRenderer.invoke('moremta:send-file-to-device', { deviceId9, deviceName }),
   sendFilePath: (filePath: string) => ipcRenderer.invoke('moremta:send-file-path', filePath),
   respondFileOffer: (transferId: string, accept: boolean) =>
     ipcRenderer.invoke('moremta:respond-file-offer', { transferId, accept }),
@@ -109,5 +111,10 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
     const handler = (_e: unknown, progress: { percent: number; downloadedBytes: number; totalBytes: number }) => cb(progress);
     ipcRenderer.on('moremta:update-download-progress', handler);
     return () => ipcRenderer.removeListener('moremta:update-download-progress', handler);
+  },
+  onDirectFileUpdate: (cb: (update: unknown) => void) => {
+    const handler = (_e: unknown, update: unknown) => cb(update);
+    ipcRenderer.on('moremta:direct-file-update', handler);
+    return () => ipcRenderer.removeListener('moremta:direct-file-update', handler);
   },
 });

@@ -6,13 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { parseQrUri } from './crypto';
+import { sendFileDirectViaRelay } from './directFileSender';
 import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
 import { WindowsStore } from './store';
 import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '4.0.0';
+const APP_VERSION = '4.5.0';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -367,6 +368,26 @@ function registerIpc() {
     return { ok: true };
   });
 
+  ipcMain.handle('moremta:send-file-to-device', async (_e, payload: { deviceId9: string; deviceName: string }) => {
+    if (!mainWindow) return { ok: false, error: 'Jendela tidak aktif.' };
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: `Pilih File untuk Dikirim ke ${payload.deviceName}`,
+      properties: ['openFile'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
+    const st = store.getState();
+    return await sendFileDirectViaRelay({
+      targetDeviceId9: payload.deviceId9,
+      targetDeviceName: payload.deviceName,
+      senderClientId: st.clientId,
+      senderName: st.settings.deviceName || os.hostname() || 'Windows PC',
+      filePath: res.filePaths[0],
+      onUpdate: (u) => {
+        mainWindow?.webContents.send('moremta:direct-file-update', u);
+      },
+    });
+  });
+
   ipcMain.handle('moremta:respond-file-offer', (_e, payload: { transferId: string; accept: boolean }) => {
     wssClient.respondIncomingFileOffer(payload.transferId, payload.accept);
     return true;
@@ -618,6 +639,9 @@ app.whenReady().then(() => {
     (text) => {
       clipboard.writeText(text);
       mainWindow?.webContents.send('moremta:clipboard-received', text);
+    },
+    (directFileUpdate) => {
+      mainWindow?.webContents.send('moremta:direct-file-update', directFileUpdate);
     },
   );
   discovery = new WindowsLanDiscovery(

@@ -72,6 +72,18 @@ interface TransferRecord {
   errorMessage?: string;
 }
 
+interface DirectFileTransferUpdate {
+  transferId: string;
+  direction: 'outgoing' | 'incoming';
+  peerName: string;
+  fileName: string;
+  sizeBytes: number;
+  bytesTransferred: number;
+  status: 'connecting' | 'transferring' | 'verifying' | 'completed' | 'failed' | 'rejected';
+  savedPath?: string;
+  errorMessage?: string;
+}
+
 interface SessionSnapshot {
   status: 'idle' | 'connecting' | 'awaiting_auth' | 'connected' | 'reconnecting' | 'error';
   targetIp: string;
@@ -290,6 +302,7 @@ interface MoremtaDesktopApi {
   hostPushAudioPcm: (bytes: Uint8Array, sampleRateHz: number) => void;
   sendClipboard: () => Promise<{ ok: boolean; length?: number; error?: string }>;
   pickAndSendFile: () => Promise<{ ok: boolean; count: number }>;
+  sendFileToDevice: (deviceId9: string, deviceName: string) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
   sendFilePath: (filePath: string) => Promise<{ ok: boolean }>;
   respondFileOffer: (transferId: string, accept: boolean) => Promise<boolean>;
   cancelTransfer: (transferId: string) => Promise<boolean>;
@@ -313,6 +326,7 @@ interface MoremtaDesktopApi {
   onClipboardReceived: (cb: (text: string) => void) => () => void;
   onHostStatusUpdate: (cb: (status: HostServerStatus) => void) => () => void;
   onUpdateDownloadProgress: (cb: (progress: { percent: number; downloadedBytes: number; totalBytes: number }) => void) => () => void;
+  onDirectFileUpdate: (cb: (update: DirectFileTransferUpdate) => void) => () => void;
 }
 
 declare global {
@@ -454,7 +468,9 @@ export default function App() {
   const [changePinError, setChangePinError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
+  const [mandatoryUpdate, setMandatoryUpdate] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
+  const [directFileModal, setDirectFileModal] = useState<DirectFileTransferUpdate | null>(null);
   const [session, setSession] = useState<SessionSnapshot>({
     status: 'idle',
     targetIp: '',
@@ -595,7 +611,14 @@ export default function App() {
     });
     const offHost = api.onHostStatusUpdate((hs) => setHostStatus(hs));
     const offUpd = api.onUpdateDownloadProgress((p) => setUpdateDownloadPct(p.percent));
+    const offDirectFile = api.onDirectFileUpdate((u) => setDirectFileModal(u));
     const offDiscovery = () => {};
+    // Cek pembaruan wajib otomatis saat aplikasi dibuka
+    api.checkUpdate().then((res) => {
+      if (res?.ok && res.hasUpdate && res.downloadUrl) {
+        setMandatoryUpdate(res);
+      }
+    }).catch(() => {});
     const offAudio = api.onAudioPacket((bytes) => {
       if (disconnectingRef.current) return;
       const decoded = decodeBinaryAudioFrame(bytes);
@@ -664,6 +687,7 @@ export default function App() {
       offSession();
       offHost();
       offUpd();
+      offDirectFile();
       offDiscovery();
       offAudio();
       offVideo();
@@ -1859,77 +1883,81 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 2: FILE TRANSFER */}
+        {/* TAB 2: FILE TRANSFER (Kirim File Langsung Tanpa Mode Layar / Kamera!) */}
         {tab === 'files' && (
           <div className="flex flex-col gap-5">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[16px] font-semibold text-[var(--accent)]">
-                {isEn ? 'Dedicated /ws/file Channel' : 'Jalur Transfer Terpisah (/ws/file)'}
-              </h2>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => api?.openDownloadDir()}
-                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-medium"
-                >
-                  {isEn ? 'Open Downloads' : 'Buka Folder Unduhan'}
-                </button>
-                <button
-                  type="button"
-                  disabled={session.status !== 'connected'}
-                  onClick={() => api?.pickAndSendFile()}
-                  className="btn-capsule-primary px-4 py-2 text-[12.5px] font-semibold"
-                >
-                  {isEn ? '+ Send File' : '+ Kirim File'}
-                </button>
-              </div>
-            </div>
-
             <section className="workspace-panel p-5">
-              {session.transfers.length === 0 ? (
-                <div className="py-12 text-center">
-                  <p className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                    {isEn ? 'No file transfers yet' : 'Belum ada riwayat transfer file'}
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                    {isEn ? 'Send File Directly to Saved Devices' : 'Kirim File Langsung ke Perangkat Tersimpan'}
+                  </h2>
+                  <p className="mt-0.5 text-[12.5px] text-[var(--ink-muted)]">
+                    Kirim file antar PC &amp; HP secara langsung tanpa harus membuka mode layar atau kamera.
                   </p>
-                  <p className="mt-1 text-[13px] text-[var(--ink-muted)]">
-                    {isEn
-                      ? 'Drag and drop files anywhere in this window while connected.'
-                      : 'Tarik dan lepaskan file ke jendela ini saat terhubung ke HP.'}
-                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={refreshOnlineStatus}
+                    disabled={isRefreshingOnline}
+                    title="Segarkan status Online/Offline"
+                    className="btn-capsule-outline flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)]"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${isRefreshingOnline ? 'animate-spin text-[var(--accent)]' : ''}`} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => api?.openDownloadDir()}
+                    className="btn-capsule-outline px-4 py-1.5 text-[12.5px] font-semibold"
+                  >
+                    {isEn ? 'Open Folder' : 'Buka Folder Simpan'}
+                  </button>
+                </div>
+              </div>
+
+              {savedDevices.length === 0 ? (
+                <div className="py-10 text-center text-[13px] text-[var(--ink-muted)]">
+                  Belum ada perangkat tersimpan. Hubungkan perangkat terlebih dahulu lewat ID 9 digit di Beranda.
                 </div>
               ) : (
                 <div className="divide-y divide-[var(--border-row)]">
-                  {session.transfers.map((item) => {
-                    const pct =
-                      item.sizeBytes > 0 ? Math.min(100, Math.round((item.bytesTransferred / item.sizeBytes) * 100)) : 0;
+                  {savedDevices.map((dev) => {
+                    const isOnline = Boolean(onlineMap[dev.deviceId9]);
                     return (
-                      <div key={item.transferId} className="py-3.5 first:pt-0 last:pb-0">
-                        <div className="flex items-center justify-between text-[13.5px]">
-                          <span className="font-semibold text-[var(--ink-primary)]">
-                            {item.direction === 'incoming' ? '↓ ' : '↑ '}
-                            {item.fileName}
-                          </span>
-                          <span className="tabular-nums text-[12px] font-medium uppercase text-[var(--ink-muted)]">
-                            {item.status} ({pct}%)
-                          </span>
+                      <div key={dev.deviceId9} className="flex items-center justify-between py-3 first:pt-0 last:pb-0">
+                        <div className="flex items-center gap-3">
+                          <DeviceAvatarBadge avatar={dev.avatar} name={dev.name} size="md" />
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[14px] font-semibold text-[var(--ink-primary)]">{dev.name}</span>
+                              <span
+                                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  isOnline ? 'bg-emerald-500/15 text-emerald-500' : 'bg-red-500/15 text-red-500'
+                                }`}
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: isOnline ? '#10b981' : '#ef4444' }}
+                                />
+                                {isOnline ? 'Online' : 'Offline'}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]">
-                          <div className="h-full rounded-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="mt-1.5 flex items-center justify-between text-[12px] text-[var(--ink-muted)]">
-                          <span className="tabular-nums">
-                            {formatBytes(item.bytesTransferred)} / {formatBytes(item.sizeBytes)}
-                          </span>
-                          {(item.status === 'transferring' || item.status === 'offered') && (
-                            <button
-                              type="button"
-                              onClick={() => api?.cancelTransfer(item.transferId)}
-                              className="font-semibold text-[var(--danger)]"
-                            >
-                              {isEn ? 'Cancel' : 'Batalkan'}
-                            </button>
-                          )}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const r = await api?.sendFileToDevice(dev.deviceId9, dev.name);
+                            if (r && !r.ok && !r.canceled && r.error) {
+                              showToast(cleanErrorMessage(r.error));
+                            }
+                          }}
+                          className="btn-capsule-primary flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-semibold"
+                        >
+                          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{isEn ? 'Send File' : 'Kirim File'}</span>
+                        </button>
                       </div>
                     );
                   })}
@@ -2871,6 +2899,153 @@ export default function App() {
                 {isEn ? 'Close' : 'Tutup'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PROGRESS & SELESAI TRANSFER FILE LANGSUNG */}
+      {directFileModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
+                {directFileModal.status === 'completed'
+                  ? directFileModal.direction === 'incoming'
+                    ? 'File Berhasil Diterima!'
+                    : 'File Berhasil Dikirim!'
+                  : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
+                    ? 'Pengiriman File Gagal'
+                    : directFileModal.direction === 'incoming'
+                      ? `Menerima File dari ${directFileModal.peerName}`
+                      : `Mengirim File ke ${directFileModal.peerName}`}
+              </h2>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
+              <div className="truncate text-[14px] font-semibold text-[var(--ink-primary)]">
+                {directFileModal.fileName}
+              </div>
+              <div className="tabular-nums mt-1 font-mono text-[12px] text-[var(--ink-muted)]">
+                {formatBytes(directFileModal.bytesTransferred)} / {formatBytes(directFileModal.sizeBytes)}
+              </div>
+              {(directFileModal.status === 'connecting' ||
+                directFileModal.status === 'transferring' ||
+                directFileModal.status === 'verifying') && (
+                <div className="mt-3">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--accent)] transition-all"
+                      style={{
+                        width: `${
+                          directFileModal.sizeBytes > 0
+                            ? Math.min(100, Math.round((directFileModal.bytesTransferred / directFileModal.sizeBytes) * 100))
+                            : 10
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  <div className="mt-1.5 text-[12px] text-[var(--ink-muted)]">
+                    {directFileModal.status === 'connecting'
+                      ? 'Menghubungkan ke perangkat tujuan...'
+                      : directFileModal.status === 'verifying'
+                        ? 'Memverifikasi integritas file (SHA-256)...'
+                        : `Mengirim... ${
+                            directFileModal.sizeBytes > 0
+                              ? Math.min(100, Math.round((directFileModal.bytesTransferred / directFileModal.sizeBytes) * 100))
+                              : 0
+                          }%`}
+                  </div>
+                </div>
+              )}
+              {directFileModal.status === 'completed' && (
+                <div className="mt-2 text-[12.5px] font-semibold text-emerald-500">
+                  ✓ Transfer selesai &amp; terverifikasi aman.
+                </div>
+              )}
+              {(directFileModal.status === 'failed' || directFileModal.status === 'rejected') && (
+                <div className="mt-2 flex items-center gap-2 text-[12.5px] font-medium text-[var(--danger)]">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{cleanErrorMessage(directFileModal.errorMessage || 'Pengiriman gagal.')}</span>
+                </div>
+              )}
+            </div>
+
+            {(directFileModal.status === 'completed' ||
+              directFileModal.status === 'failed' ||
+              directFileModal.status === 'rejected') && (
+              <div className="flex justify-end gap-2">
+                {directFileModal.status === 'completed' && directFileModal.direction === 'incoming' && (
+                  <button
+                    type="button"
+                    onClick={() => api?.openDownloadDir()}
+                    className="btn-capsule-primary flex items-center gap-1.5 px-4 py-2 text-[12.5px] font-semibold"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    <span>Buka Folder</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDirectFileModal(null)}
+                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-semibold"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL WAJIB UPDATE (BLOCKING — TIDAK BISA DIBUKA SEBELUM UPDATE!) */}
+      {mandatoryUpdate && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0F1D3A]/85 p-4 backdrop-blur-md" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 border-2 border-emerald-500/40 p-6">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-600 text-white">
+                <Upload className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-[18px] font-bold text-[var(--ink-primary)]">
+                  Pembaruan Wajib (v{mandatoryUpdate.latestVersion})
+                </h2>
+                <p className="text-[12px] text-[var(--ink-muted)]">
+                  Versi saat ini: v{mandatoryUpdate.currentVersion}
+                </p>
+              </div>
+            </div>
+            <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+              Versi terbaru Moremta sudah tersedia di GitHub. Anda wajib memperbarui aplikasi sekarang sebelum dapat melanjutkan penggunaan.
+            </p>
+            {updateDownloadPct !== null && (
+              <div className="space-y-1.5">
+                <div className="h-2 w-full overflow-hidden rounded-full bg-emerald-500/15">
+                  <div className="h-full rounded-full bg-emerald-600 transition-all" style={{ width: `${updateDownloadPct}%` }} />
+                </div>
+                <div className="tabular-nums text-[12px] font-semibold text-emerald-500">
+                  Mengunduh pembaruan: {updateDownloadPct}%
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                if (!mandatoryUpdate.downloadUrl) return;
+                setUpdateDownloadPct(0);
+                const dl = await api?.downloadUpdate(
+                  mandatoryUpdate.downloadUrl,
+                  mandatoryUpdate.assetName || 'Moremta.exe',
+                );
+                if (dl?.ok) {
+                  showToast(`Pembaruan selesai diunduh: ${dl.filePath}. Jalankan file baru untuk update.`);
+                } else {
+                  showToast(cleanErrorMessage(dl?.error || 'Gagal mengunduh pembaruan.'));
+                }
+              }}
+              className="w-full rounded-full bg-emerald-600 py-2.5 text-[13.5px] font-bold text-white transition-colors hover:bg-emerald-700 active:scale-95"
+            >
+              Update Sekarang ({mandatoryUpdate.assetName || 'Moremta.exe'})
+            </button>
           </div>
         </div>
       )}

@@ -10,8 +10,10 @@ import { generateRandomHex, sha256Hex } from './crypto';
 import { NetworkSmoothProfile, WindowsStore } from './store';
 import { WindowsInputInjector } from './windowsInput';
 import {
+  BINARY_TYPE_FILE_CHUNK,
   BINARY_TYPE_VIDEO,
   createEnvelope,
+  decodeFileChunkFrame,
   encodeAudioPcmFrame,
   FLAG_EMERGENCY_JPEG,
   FLAG_KEYFRAME,
@@ -19,6 +21,7 @@ import {
   VIDEO_HEADER_SIZE,
   WS_CONTROL_PATH,
 } from '../src/protocol/protocol';
+import { DirectFileTransferUpdate } from './directFileSender';
 
 export interface IncomingHostAuthPrompt {
   clientId: string;
@@ -89,6 +92,20 @@ export class WindowsWssHost {
   private privacyScreenActive = false;
   private inputLocked = false;
   private readonly inputInjector = new WindowsInputInjector();
+  private readonly incomingDirectFiles = new Map<
+    string,
+    {
+      fileName: string;
+      peerName: string;
+      tempPath: string;
+      finalPath: string;
+      fd: number;
+      sizeBytes: number;
+      expectedSha256: string;
+      bytesReceived: number;
+      lastEmitMs: number;
+    }
+  >();
   private status: HostServerStatus = {
     running: false,
     port: 47800,
@@ -106,6 +123,7 @@ export class WindowsWssHost {
     private readonly store: WindowsStore,
     private readonly onStatusChange: (status: HostServerStatus) => void,
     private readonly onClipboardFromRemote: (text: string) => void,
+    private readonly onDirectFileUpdate?: (update: DirectFileTransferUpdate) => void,
   ) {}
 
   getStatus(): HostServerStatus {
@@ -327,11 +345,40 @@ export class WindowsWssHost {
     }
 
     let authenticated = false;
+    let isFileOnlySession = false;
     let clientName = 'Remote';
     let serverNonce = '';
 
     ws.on('message', async (raw, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) {
+        const bytes = raw instanceof Buffer ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength) : new Uint8Array(raw as ArrayBuffer);
+        if (bytes.length > 0 && bytes[0] === BINARY_TYPE_FILE_CHUNK) {
+          const decoded = decodeFileChunkFrame(bytes);
+          if (!decoded) return;
+          const stream = this.incomingDirectFiles.get(decoded.transferId);
+          if (!stream) return;
+          try {
+            fs.writeSync(stream.fd, Buffer.from(decoded.payload), 0, decoded.payload.byteLength, decoded.offset);
+            stream.bytesReceived = Math.max(stream.bytesReceived, decoded.offset + decoded.payload.byteLength);
+            const now = Date.now();
+            if (now - stream.lastEmitMs >= 80 || stream.bytesReceived >= stream.sizeBytes) {
+              stream.lastEmitMs = now;
+              this.onDirectFileUpdate?.({
+                transferId: decoded.transferId,
+                direction: 'incoming',
+                peerName: stream.peerName,
+                fileName: stream.fileName,
+                sizeBytes: stream.sizeBytes,
+                bytesTransferred: stream.bytesReceived,
+                status: 'transferring',
+              });
+            }
+          } catch {
+            // ignore write error
+          }
+        }
+        return;
+      }
       let env: { v: number; type: string; id?: string; payload?: Record<string, unknown> };
       try {
         env = JSON.parse(raw.toString('utf8'));
@@ -365,6 +412,7 @@ export class WindowsWssHost {
 
         case 'hello': {
           clientName = String(p.clientName || 'Remote Controller');
+          isFileOnlySession = String(p.purpose || '') === 'file_only';
           serverNonce = generateRandomHex(32);
 
           const persisted = this.store.getState();
@@ -376,7 +424,7 @@ export class WindowsWssHost {
               hostId: persisted.deviceId9,
               hostName: persisted.settings.deviceName,
               platform: 'windows',
-              appVersion: '2.3.0',
+              appVersion: '4.5.0',
               serverNonce,
               certFingerprint: this.certFp,
               isTrustedClient: true,
@@ -387,14 +435,38 @@ export class WindowsWssHost {
             env.id,
           );
 
-          // Direct Auto-Connect (Mode Pribadi): langsung masuk tanpa popup konfirmasi & tanpa password!
           authenticated = true;
+          const fileToken = generateRandomHex(32);
+
+          if (isFileOnlySession) {
+            // Mode kirim file langsung: TANPA menyalakan capture layar/kamera!
+            this.sendJson(
+              ws,
+              'auth_accept',
+              {
+                sessionId: crypto.randomUUID(),
+                fileTransferToken: fileToken,
+                viewOnly: true,
+                trusted: true,
+                capabilities: {
+                  touch: false,
+                  keyboard: false,
+                  clipboard: false,
+                  fileTransfer: true,
+                  emergencyScreenshot: false,
+                },
+              },
+              env.id,
+            );
+            break;
+          }
+
+          // Direct Auto-Connect (Mode Pribadi): langsung masuk tanpa popup konfirmasi & tanpa password!
           this.activeClient = ws;
           this.sessionAllowInput = !persisted.settings.hostViewOnly;
           this.sessionAllowClipboard = true;
 
           const { width, height, fps } = this.getProfileParams(persisted.settings.networkProfile);
-          const fileToken = generateRandomHex(32);
 
           this.sendJson(
             ws,
@@ -408,7 +480,7 @@ export class WindowsWssHost {
                 touch: !persisted.settings.hostViewOnly,
                 keyboard: !persisted.settings.hostViewOnly,
                 clipboard: true,
-                fileTransfer: false,
+                fileTransfer: true,
                 emergencyScreenshot: true,
               },
             },
@@ -470,6 +542,98 @@ export class WindowsWssHost {
 
         case 'auth_request': {
           // Sudah otomatis terautentikasi saat hello (Direct Auto-Connect)
+          break;
+        }
+
+        case 'file_offer': {
+          if (!authenticated) break;
+          const transferId = String(p.transferId || '');
+          const rawName = path.basename(String(p.fileName || 'file.bin')).replace(/[<>:"/\\|?*]+/g, '_') || 'file.bin';
+          const sizeBytes = Number(p.sizeBytes || 0);
+          const expectedSha256 = String(p.sha256 || '');
+          if (!transferId) break;
+
+          const dir = this.store.getState().settings.downloadDir;
+          fs.mkdirSync(dir, { recursive: true });
+          const tempPath = path.join(dir, `.${transferId}.part`);
+          let finalPath = path.join(dir, rawName);
+          if (fs.existsSync(finalPath)) {
+            const ext = path.extname(rawName);
+            const base = path.basename(rawName, ext);
+            finalPath = path.join(dir, `${base}_${Date.now()}${ext}`);
+          }
+          const fd = fs.openSync(tempPath, 'w');
+          this.incomingDirectFiles.set(transferId, {
+            fileName: rawName,
+            peerName: clientName,
+            tempPath,
+            finalPath,
+            fd,
+            sizeBytes,
+            expectedSha256,
+            bytesReceived: 0,
+            lastEmitMs: 0,
+          });
+          this.onDirectFileUpdate?.({
+            transferId,
+            direction: 'incoming',
+            peerName: clientName,
+            fileName: rawName,
+            sizeBytes,
+            bytesTransferred: 0,
+            status: 'transferring',
+          });
+          this.sendJson(ws, 'file_accept', { transferId, resumeOffset: 0 });
+          break;
+        }
+
+        case 'file_complete': {
+          if (!authenticated) break;
+          const transferId = String(p.transferId || '');
+          const stream = this.incomingDirectFiles.get(transferId);
+          if (!stream) break;
+          this.incomingDirectFiles.delete(transferId);
+          try {
+            fs.closeSync(stream.fd);
+          } catch {
+            // ignore
+          }
+          const actualSha = sha256Hex(fs.readFileSync(stream.tempPath));
+          if (stream.expectedSha256 && actualSha.toLowerCase() !== stream.expectedSha256.toLowerCase()) {
+            try {
+              fs.unlinkSync(stream.tempPath);
+            } catch {
+              // ignore
+            }
+            this.onDirectFileUpdate?.({
+              transferId,
+              direction: 'incoming',
+              peerName: stream.peerName,
+              fileName: stream.fileName,
+              sizeBytes: stream.sizeBytes,
+              bytesTransferred: stream.bytesReceived,
+              status: 'failed',
+              errorMessage: 'Checksum file tidak cocok.',
+            });
+            this.sendJson(ws, 'error', { code: 'ERR_FILE_CHECKSUM_MISMATCH', message: 'Checksum file tidak cocok.', recoverable: true });
+            break;
+          }
+          fs.renameSync(stream.tempPath, stream.finalPath);
+          this.onDirectFileUpdate?.({
+            transferId,
+            direction: 'incoming',
+            peerName: stream.peerName,
+            fileName: stream.fileName,
+            sizeBytes: stream.sizeBytes,
+            bytesTransferred: stream.sizeBytes,
+            status: 'completed',
+            savedPath: stream.finalPath,
+          });
+          this.sendJson(ws, 'file_complete', {
+            transferId,
+            verified: true,
+            savedPath: stream.finalPath,
+          });
           break;
         }
 

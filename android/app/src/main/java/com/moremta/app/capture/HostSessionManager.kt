@@ -432,6 +432,7 @@ object HostSessionManager {
                     store = store,
                     certFingerprint = certFingerprint,
                     callbacks = hostCallbacks,
+                    downloadDirProvider = { resolveDownloadDir(ctx, store.state.value.settings.downloadSubfolder) },
                 ).also { it.start() }
 
                 val ip = NetworkUtils.getPrimaryLocalIpv4()

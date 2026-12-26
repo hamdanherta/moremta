@@ -190,6 +190,7 @@ import com.moremta.app.security.QrConnectPayload
 import com.moremta.app.security.QrPayloadCodec
 import com.moremta.app.security.SecurePasswordStore
 import com.moremta.app.security.TlsCertificateManager
+import com.moremta.app.transfer.DirectFileTransferBus
 import com.moremta.app.transfer.TransferDirection
 import com.moremta.app.transfer.TransferStatus
 import com.moremta.app.security.MoremtaDeviceAdminReceiver
@@ -355,6 +356,35 @@ private fun MoremtaMainApp(
     var onlineMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var onlineRefreshTick by remember { mutableIntStateOf(0) }
     var isRefreshingOnline by remember { mutableStateOf(false) }
+    var mandatoryUpdate by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+    var pendingFileTarget by remember { mutableStateOf<SavedDevice?>(null) }
+    val directFileModal by DirectFileTransferBus.activeModal.collectAsState()
+
+    val directFilePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri: Uri? ->
+        val target = pendingFileTarget
+        pendingFileTarget = null
+        if (uri != null && target != null) {
+            val copied = copyUriToTempFile(context, uri)
+            if (copied != null) {
+                DirectFileTransferBus.sendFileToDevice(
+                    store = store,
+                    targetDeviceId9 = target.deviceId9,
+                    targetDeviceName = target.name,
+                    file = copied.first,
+                    mimeType = copied.second,
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val info = GitHubUpdater.checkLatestRelease(BuildConfig.VERSION_NAME)
+        if (info.ok && info.hasUpdate && info.downloadUrl != null) {
+            mandatoryUpdate = info
+        }
+    }
 
     val requireIdPin: (() -> Unit) -> Unit = { action ->
         if (idUnlocked || appState.settings.idPinHash.isBlank()) {
@@ -385,6 +415,160 @@ private fun MoremtaMainApp(
     if (showSplash) {
         MoremtaSplashScreen(onFinished = { showSplash = false })
         return
+    }
+
+    // MODAL WAJIB UPDATE (BLOCKING — TIDAK BISA DIBUKA SEBELUM UPDATE!)
+    mandatoryUpdate?.let { upd ->
+        AlertDialog(
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+            ),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            icon = { Icon(Icons.Default.Refresh, contentDescription = null, tint = Color(0xFF059669)) },
+            title = { Text("Pembaruan Wajib (v${upd.latestVersion})", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Versi terbaru Moremta (v${upd.latestVersion}) sudah tersedia. Anda wajib memperbarui aplikasi sekarang sebelum dapat melanjutkan.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Versi saat ini: v${BuildConfig.VERSION_NAME}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF059669),
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val url = upd.downloadUrl ?: return@Button
+                        val ok = GitHubUpdater.enqueueApkDownload(context, url, upd.assetName ?: "Moremta.apk")
+                        Toast.makeText(
+                            context,
+                            if (ok) "Mengunduh ${upd.assetName ?: "Moremta.apk"} ke folder Download..." else "Membuka link unduhan...",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                        if (!ok) {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }
+                    },
+                ) {
+                    Text("Update Sekarang", fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+        return
+    }
+
+    // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG
+    directFileModal?.let { modal ->
+        val isDone = modal.status == "completed"
+        val isErr = modal.status == "failed" || modal.status == "rejected"
+        val pct = if (modal.sizeBytes > 0L) ((modal.bytesTransferred * 100L) / modal.sizeBytes).toInt().coerceIn(0, 100) else 0
+        AlertDialog(
+            onDismissRequest = { if (isDone || isErr) DirectFileTransferBus.dismissModal() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnBackPress = isDone || isErr,
+                dismissOnClickOutside = isDone || isErr,
+            ),
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            icon = {
+                Icon(
+                    if (isErr) Icons.Default.ErrorOutline else if (isDone) Icons.Default.CheckCircle else Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = if (isErr) MaterialTheme.colorScheme.error else if (isDone) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = {
+                Text(
+                    text = when {
+                        isDone && modal.direction == "incoming" -> "File Berhasil Diterima!"
+                        isDone -> "File Berhasil Dikirim!"
+                        isErr -> "Pengiriman File Gagal"
+                        modal.direction == "incoming" -> "Menerima File..."
+                        else -> "Mengirim File..."
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${modal.fileName}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "${if (modal.direction == "incoming") "Dari" else "Ke"}: ${modal.peerName} • ${formatBytes(modal.bytesTransferred)} / ${formatBytes(modal.sizeBytes)}",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!isDone && !isErr) {
+                        LinearProgressIndicator(
+                            progress = { if (modal.status == "connecting") 0.1f else pct / 100f },
+                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
+                        )
+                        Text(
+                            text = when (modal.status) {
+                                "connecting" -> "Menghubungkan ke ${modal.peerName}..."
+                                "verifying" -> "Memverifikasi integritas file (SHA-256)..."
+                                else -> "Progres: $pct%"
+                            },
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (isDone) {
+                        Text(
+                            text = if (modal.direction == "incoming") "File tersimpan di folder Download/${appState.settings.downloadSubfolder}." else "File berhasil terkirim & terverifikasi.",
+                            fontSize = 12.5.sp,
+                            color = Color(0xFF10B981),
+                            fontWeight = FontWeight.Medium,
+                        )
+                    } else if (isErr) {
+                        Text(
+                            text = cleanErrorMessage(modal.errorMessage ?: "Pengiriman gagal."),
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (isDone && modal.direction == "incoming") {
+                    Button(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = {
+                            DirectFileTransferBus.dismissModal()
+                            val ok = runCatching {
+                                context.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+                            }.isSuccess
+                            if (!ok) {
+                                Toast.makeText(context, "Buka folder Download/${appState.settings.downloadSubfolder} di File Manager", Toast.LENGTH_LONG).show()
+                            }
+                        },
+                    ) { Text("Buka Folder") }
+                } else if (isDone || isErr) {
+                    Button(shape = RoundedCornerShape(999.dp), onClick = { DirectFileTransferBus.dismissModal() }) {
+                        Text("Tutup")
+                    }
+                }
+            },
+            dismissButton = {
+                if (isDone && modal.direction == "incoming") {
+                    TextButton(onClick = { DirectFileTransferBus.dismissModal() }) { Text("Tutup") }
+                }
+            },
+        )
     }
 
     if (!appState.settings.onboardingCompleted) {
@@ -756,15 +940,21 @@ private fun MoremtaMainApp(
                     2 -> FilesAndHistoryMonochromeScreen(
                         appState = appState,
                         hostState = hostState,
+                        onlineMap = onlineMap,
+                        isRefreshingOnline = isRefreshingOnline,
+                        onRefreshOnline = { onlineRefreshTick++ },
                         isEn = isEn,
-                        onPickFile = { filePickerLauncher.launch("*/*") },
-                        onCancelTransfer = { HostRuntimeState.cancelTransfer(it) },
-                        onRevokeClient = { store.revokeTrustedClient(it) },
-                        onRevokeHost = { store.revokeTrustedHost(it) },
-                        onClearHistory = { store.clearHistory() },
-                        onQuickConnect = { ip, port ->
-                            selectedTab = 1
-                            remoteClient.connect(ip, port, "ip", null, null)
+                        onPickFileForDevice = { dev ->
+                            pendingFileTarget = dev
+                            directFilePickerLauncher.launch("*/*")
+                        },
+                        onOpenDownloadsFolder = {
+                            val ok = runCatching {
+                                context.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS))
+                            }.isSuccess
+                            if (!ok) {
+                                Toast.makeText(context, "Folder simpan: Download/${appState.settings.downloadSubfolder}", Toast.LENGTH_LONG).show()
+                            }
                         },
                     )
 
@@ -2034,70 +2224,122 @@ private fun ControllerMonochromeScreen(
 private fun FilesAndHistoryMonochromeScreen(
     appState: PersistedAppState,
     hostState: HostRuntimeUiState,
+    onlineMap: Map<String, Boolean>,
+    isRefreshingOnline: Boolean,
+    onRefreshOnline: () -> Unit,
     isEn: Boolean,
-    onPickFile: () -> Unit,
-    onCancelTransfer: (String) -> Unit,
-    onRevokeClient: (String) -> Unit,
-    onRevokeHost: (String) -> Unit,
-    onClearHistory: () -> Unit,
-    onQuickConnect: (String, Int) -> Unit,
+    onPickFileForDevice: (SavedDevice) -> Unit,
+    onOpenDownloadsFolder: () -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            text = if (isEn) "File Transfer" else "Transfer File",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-        )
-
-        Button(
-            onClick = onPickFile,
-            enabled = hostState.connectedClientName != null,
-            shape = RoundedCornerShape(999.dp),
-            modifier = Modifier.fillMaxWidth().height(48.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (hostState.connectedClientName != null) {
-                    if (isEn) "Send File to ${hostState.connectedClientName}" else "Kirim File ke ${hostState.connectedClientName}"
-                } else {
-                    if (isEn) "Connect a controller to send files" else "Hubungkan laptop untuk mengirim file"
-                },
+                text = if (isEn) "File Transfer" else "Kirim File",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
             )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(
+                    onClick = onRefreshOnline,
+                    enabled = !isRefreshingOnline,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Segarkan status online",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                OutlinedButton(
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    onClick = onOpenDownloadsFolder,
+                ) {
+                    Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Buka Folder", fontSize = 12.sp, maxLines = 1, softWrap = false)
+                }
+            }
         }
 
-        if (hostState.transfers.isEmpty()) {
+        Text(
+            text = "Pilih perangkat tujuan untuk langsung mengirim file tanpa harus membuka mode layar atau kamera.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (appState.savedDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    if (isEn) "No file transfers yet." else "Belum ada transfer file.",
+                    if (isEn) "No saved devices yet. Connect via 9-digit ID on Home first." else "Belum ada perangkat tersimpan. Hubungkan perangkat via ID 9 digit di Beranda terlebih dahulu.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
                     modifier = Modifier.padding(18.dp),
                 )
             }
         } else {
-            hostState.transfers.forEach { item ->
+            appState.savedDevices.forEach { dev ->
+                val isOnline = onlineMap[dev.deviceId9] == true
                 TactileCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${if (item.direction == TransferDirection.INCOMING) "↓" else "↑"} ${item.fileName}", fontWeight = FontWeight.SemiBold)
-                            Text(item.status.name, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        LinearProgressIndicator(
-                            progress = { item.progress },
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("${formatBytes(item.bytesTransferred)} / ${formatBytes(item.sizeBytes)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                            if (item.status == TransferStatus.TRANSFERRING || item.status == TransferStatus.OFFERED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            DeviceAvatarView(avatar = dev.avatar, platform = dev.platform, sizeDp = 44)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (isEn) "Cancel" else "Batal",
-                                    color = MaterialTheme.colorScheme.error,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.clickable { onCancelTransfer(item.transferId) },
+                                    text = dev.name,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isOnline) Color(0xFF059669).copy(alpha = 0.16f) else Color(0xFFDC2626).copy(alpha = 0.16f),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isOnline) Color(0xFF10B981) else Color(0xFFEF4444)),
+                                        )
+                                        Text(
+                                            text = if (isOnline) "Online" else "Offline",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isOnline) Color(0xFF10B981) else Color(0xFFEF4444),
+                                        )
+                                    }
+                                }
                             }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            onClick = { onPickFileForDevice(dev) },
+                        ) {
+                            Text("Kirim File", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         }
                     }
                 }

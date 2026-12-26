@@ -5,9 +5,13 @@ import com.moremta.app.BuildConfig
 import com.moremta.app.capture.EncodedVideoConfig
 import com.moremta.app.data.MoremtaStore
 import com.moremta.app.protocol.AuthAcceptPayload
+import com.moremta.app.protocol.BinaryFrameCodec
 import com.moremta.app.protocol.CapabilitiesPayload
 import com.moremta.app.protocol.ErrorCodes
 import com.moremta.app.protocol.ErrorPayload
+import com.moremta.app.protocol.FileAcceptPayload
+import com.moremta.app.protocol.FileCompletePayload
+import com.moremta.app.protocol.FileOfferPayload
 import com.moremta.app.protocol.HelloAckPayload
 import com.moremta.app.protocol.HelloPayload
 import com.moremta.app.protocol.HostStatePayload
@@ -20,6 +24,13 @@ import com.moremta.app.protocol.ProtocolJson
 import com.moremta.app.protocol.VideoConfigPayload
 import com.moremta.app.protocol.VideoControlPayload
 import com.moremta.app.security.CryptoUtils
+import com.moremta.app.transfer.DirectFileTransferBus
+import com.moremta.app.transfer.DirectFileTransferUi
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +64,23 @@ class RelayHostClient(
     private val store: MoremtaStore,
     private val certFingerprint: String,
     private val callbacks: HostServerCallbacks,
+    private val downloadDirProvider: () -> File,
 ) {
+    private data class IncomingDirectStream(
+        val fileName: String,
+        val peerName: String,
+        val tempFile: File,
+        val finalFile: File,
+        val raf: RandomAccessFile,
+        val sizeBytes: Long,
+        val expectedSha256: String,
+        var bytesReceived: Long = 0L,
+        var lastEmitMs: Long = 0L,
+    )
+
+    private val incomingFiles = ConcurrentHashMap<String, IncomingDirectStream>()
+    @Volatile private var lastPeerName: String = "Perangkat"
+    @Volatile private var isFileOnlyPeer: Boolean = false
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -161,7 +188,10 @@ class RelayHostClient(
                 }
 
                 override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                    // binary from controller not needed for Android camera host
+                    val raw = bytes.toByteArray()
+                    if (raw.isNotEmpty() && raw[0] == BinaryFrameCodec.TYPE_FILE_CHUNK) {
+                        scope.launch { handleIncomingFileChunk(raw) }
+                    }
                 }
 
                 override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -217,7 +247,9 @@ class RelayHostClient(
             }
 
             "relay_peer_disconnected", "disconnect" -> {
-                if (peerConnected.getAndSet(false)) {
+                val wasFileOnly = isFileOnlyPeer
+                isFileOnlyPeer = false
+                if (peerConnected.getAndSet(false) && !wasFileOnly) {
                     callbacks.onClientDisconnected("RELAY_PEER_CLOSED")
                 }
             }
@@ -225,6 +257,8 @@ class RelayHostClient(
             "hello" -> {
                 peerConnected.set(true)
                 val hello = runCatching { ProtocolJson.decodeFromJsonElement<HelloPayload>(env.payload) }.getOrNull() ?: return
+                lastPeerName = hello.clientName.ifBlank { "Perangkat" }
+                isFileOnlyPeer = hello.purpose == "file_only"
                 val persisted = store.state.value
                 val serverNonce = CryptoUtils.generateRandomHex(32)
 
@@ -258,17 +292,108 @@ class RelayHostClient(
                             capabilities = CapabilitiesPayload(
                                 touch = false,
                                 keyboard = false,
-                                clipboard = true,
-                                fileTransfer = false,
-                                emergencyScreenshot = true,
+                                clipboard = false,
+                                fileTransfer = true,
+                                emergencyScreenshot = !isFileOnlyPeer,
                             ),
                         ),
                     ),
                     id = env.id,
                 )
 
-                callbacks.onClientConnected(hello.clientName.ifBlank { "Controller (Internet)" }, "Cloudflare Relay", hello.clientId)
-                sendHostStateNow()
+                if (!isFileOnlyPeer) {
+                    callbacks.onClientConnected(hello.clientName.ifBlank { "Controller (Internet)" }, "Cloudflare Relay", hello.clientId)
+                    sendHostStateNow()
+                }
+            }
+
+            "file_offer" -> {
+                val offer = runCatching { ProtocolJson.decodeFromJsonElement<FileOfferPayload>(env.payload) }.getOrNull() ?: return
+                val dir = downloadDirProvider().apply { mkdirs() }
+                val safeName = File(offer.fileName).name.replace(Regex("[<>:\"/\\\\|?*]+"), "_").ifBlank { "file.bin" }
+                val tempFile = File(dir, ".${offer.transferId}.part")
+                var finalFile = File(dir, safeName)
+                if (finalFile.exists()) {
+                    val base = safeName.substringBeforeLast('.', safeName)
+                    val ext = safeName.substringAfterLast('.', "")
+                    finalFile = File(dir, if (ext.isNotEmpty()) "${base}_${System.currentTimeMillis()}.$ext" else "${base}_${System.currentTimeMillis()}")
+                }
+                val raf = RandomAccessFile(tempFile, "rw")
+                incomingFiles[offer.transferId] = IncomingDirectStream(
+                    fileName = safeName,
+                    peerName = lastPeerName,
+                    tempFile = tempFile,
+                    finalFile = finalFile,
+                    raf = raf,
+                    sizeBytes = offer.sizeBytes,
+                    expectedSha256 = offer.sha256,
+                )
+                DirectFileTransferBus.emitUpdate(
+                    DirectFileTransferUi(
+                        transferId = offer.transferId,
+                        direction = "incoming",
+                        peerName = lastPeerName,
+                        fileName = safeName,
+                        sizeBytes = offer.sizeBytes,
+                        bytesTransferred = 0L,
+                        status = "transferring",
+                    ),
+                )
+                sendEnvelope(
+                    "file_accept",
+                    ProtocolJson.encodeToJsonElement(FileAcceptPayload(transferId = offer.transferId, resumeOffset = 0L)),
+                )
+            }
+
+            "file_complete" -> {
+                val complete = runCatching { ProtocolJson.decodeFromJsonElement<FileCompletePayload>(env.payload) }.getOrNull() ?: return
+                val stream = incomingFiles.remove(complete.transferId) ?: return
+                runCatching { stream.raf.close() }
+                val actualSha = computeSha256(stream.tempFile)
+                if (stream.expectedSha256.isNotBlank() && !actualSha.equals(stream.expectedSha256, ignoreCase = true)) {
+                    runCatching { stream.tempFile.delete() }
+                    DirectFileTransferBus.emitUpdate(
+                        DirectFileTransferUi(
+                            transferId = complete.transferId,
+                            direction = "incoming",
+                            peerName = stream.peerName,
+                            fileName = stream.fileName,
+                            sizeBytes = stream.sizeBytes,
+                            bytesTransferred = stream.bytesReceived,
+                            status = "failed",
+                            errorMessage = "Checksum file tidak cocok.",
+                        ),
+                    )
+                    sendEnvelope(
+                        "error",
+                        ProtocolJson.encodeToJsonElement(ErrorPayload(ErrorCodes.FILE_CHECKSUM_MISMATCH, "Checksum file tidak cocok.", true)),
+                    )
+                    return
+                }
+                if (!stream.tempFile.renameTo(stream.finalFile)) {
+                    runCatching {
+                        stream.tempFile.copyTo(stream.finalFile, overwrite = true)
+                        stream.tempFile.delete()
+                    }
+                }
+                DirectFileTransferBus.emitUpdate(
+                    DirectFileTransferUi(
+                        transferId = complete.transferId,
+                        direction = "incoming",
+                        peerName = stream.peerName,
+                        fileName = stream.fileName,
+                        sizeBytes = stream.sizeBytes,
+                        bytesTransferred = stream.sizeBytes,
+                        status = "completed",
+                        savedPath = stream.finalFile.absolutePath,
+                    ),
+                )
+                sendEnvelope(
+                    "file_complete",
+                    ProtocolJson.encodeToJsonElement(
+                        FileCompletePayload(transferId = complete.transferId),
+                    ),
+                )
             }
 
             "ping" -> {
@@ -350,6 +475,47 @@ class RelayHostClient(
                 ),
             ),
         )
+    }
+
+    private fun handleIncomingFileChunk(raw: ByteArray) {
+        val chunk = runCatching { BinaryFrameCodec.decodeFileChunk(raw) }.getOrNull() ?: return
+        val tid = chunk.transferId.toString()
+        val stream = incomingFiles[tid] ?: return
+        synchronized(stream) {
+            runCatching {
+                stream.raf.seek(chunk.offset)
+                stream.raf.write(chunk.payload)
+                stream.bytesReceived = maxOf(stream.bytesReceived, chunk.offset + chunk.payload.size)
+                val now = System.currentTimeMillis()
+                if (now - stream.lastEmitMs >= 80L || stream.bytesReceived >= stream.sizeBytes) {
+                    stream.lastEmitMs = now
+                    DirectFileTransferBus.emitUpdate(
+                        DirectFileTransferUi(
+                            transferId = tid,
+                            direction = "incoming",
+                            peerName = stream.peerName,
+                            fileName = stream.fileName,
+                            sizeBytes = stream.sizeBytes,
+                            bytesTransferred = stream.bytesReceived,
+                            status = "transferring",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65_536)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun sendEnvelope(type: String, payload: JsonElement, id: String? = null) {
