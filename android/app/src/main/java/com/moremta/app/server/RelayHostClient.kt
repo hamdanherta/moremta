@@ -75,10 +75,21 @@ class RelayHostClient(
         connectNow()
     }
 
+    fun ensureConnected() {
+        if (!stopped && webSocket == null) {
+            connectNow()
+        }
+    }
+
     fun reconnectWithNewId() {
-        peerConnected.set(false)
-        runCatching { webSocket?.close(1000, "ID changed") }
+        heartbeatJob?.cancel()
+        reconnectJob?.cancel()
+        if (peerConnected.getAndSet(false)) {
+            callbacks.onClientDisconnected("ID_CHANGED")
+        }
+        val oldWs = webSocket
         webSocket = null
+        runCatching { oldWs?.close(1000, "ID changed") }
         if (!stopped) connectNow()
     }
 

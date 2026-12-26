@@ -11,7 +11,6 @@ import {
   Fingerprint,
   Flashlight,
   FolderOpen,
-  History,
   Home,
   Image as ImageIcon,
   Keyboard,
@@ -425,7 +424,6 @@ export default function App() {
     hostMicRequested: false,
   });
   const [qrModalData, setQrModalData] = useState<{ uri: string; dataUrl: string } | null>(null);
-  const [tailscaleIp, setTailscaleIp] = useState<string | null>(null);
   const [availableCameras, setAvailableCameras] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [availableMics, setAvailableMics] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string; avatar: string } | null>(null);
@@ -446,7 +444,6 @@ export default function App() {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
-  const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
   const [session, setSession] = useState<SessionSnapshot>({
     status: 'idle',
     targetIp: '',
@@ -485,7 +482,6 @@ export default function App() {
 
   const [targetIdInput, setTargetIdInput] = useState('');
   const [isResolvingId, setIsResolvingId] = useState(false);
-  const [manualPort, setManualPort] = useState(String(DEFAULT_PORT));
   const [textDraft, setTextDraft] = useState('');
   const [toast, setToast] = useState<string | null>(null);
   const [isRecording, setIsRecording] = useState(false);
@@ -501,12 +497,6 @@ export default function App() {
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const lastMoveSentRef = useRef<number>(0);
   const disconnectingRef = useRef<boolean>(false);
-  const [diagResult, setDiagResult] = useState<{
-    localIp: string;
-    interfaces: Array<{ name: string; address: string; netmask: string }>;
-    tcpReachable: boolean | null;
-    safeLogs: string;
-  } | null>(null);
 
   const [stats, setStats] = useState<PlayerStats>({
     fps: 0,
@@ -579,8 +569,6 @@ export default function App() {
       setPersisted(res.persisted);
       setSession(res.session);
       if (res.hostStatus) setHostStatus(res.hostStatus);
-      setTailscaleIp(res.tailscaleIp || null);
-      setManualPort(String(res.persisted.settings.defaultPort));
     });
 
     const offSession = api.onSessionUpdate((snap) => {
@@ -602,7 +590,7 @@ export default function App() {
     });
     const offHost = api.onHostStatusUpdate((hs) => setHostStatus(hs));
     const offUpd = api.onUpdateDownloadProgress((p) => setUpdateDownloadPct(p.percent));
-    const offDiscovery = api.onDiscoveryUpdate((list) => setDevices(list));
+    const offDiscovery = () => {};
     const offAudio = api.onAudioPacket((bytes) => {
       if (disconnectingRef.current) return;
       const decoded = decodeBinaryAudioFrame(bytes);
@@ -865,31 +853,27 @@ export default function App() {
   const handleConnectById = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!api) return;
-    const raw = targetIdInput.trim();
-    const isIp = /^\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?$/.test(raw);
-    if (!isIp) {
-      const digits = raw.replace(/\D/g, '');
-      if (digits.length !== 9) {
-        showToast(
-          isEn
-            ? 'Enter a 9-digit ID or Tailscale IP (e.g. 100.x.x.x).'
-            : 'Masukkan ID 9 digit (contoh: 552 491 675) atau IP Tailscale (contoh: 100.x.x.x).',
-        );
-        return;
-      }
-      if (persisted?.deviceId9 && digits === persisted.deviceId9.replace(/\D/g, '')) {
-        showToast(
-          isEn
-            ? 'That is this PC’s own ID. Enter another device’s ID.'
-            : 'ID ini milik PC Anda sendiri. Masukkan ID perangkat lain.',
-        );
-        return;
-      }
+    const digits = targetIdInput.replace(/\D/g, '');
+    if (digits.length !== 9) {
+      showToast(
+        isEn
+          ? 'Enter a valid 9-digit ID (e.g. 552 491 675).'
+          : 'Masukkan ID 9 digit yang valid (contoh: 552 491 675).',
+      );
+      return;
+    }
+    if (persisted?.deviceId9 && digits === persisted.deviceId9.replace(/\D/g, '')) {
+      showToast(
+        isEn
+          ? 'That is this PC’s own ID. Enter another device’s ID.'
+          : 'ID ini milik PC Anda sendiri. Masukkan ID perangkat lain.',
+      );
+      return;
     }
     setTab('remote');
     setIsResolvingId(true);
     try {
-      const res = await api.connectById(isIp ? raw : raw.replace(/\D/g, ''));
+      const res = await api.connectById(digits);
       if (!res.ok) {
         showToast(res.error || 'Perangkat tidak ditemukan.');
       }
@@ -1068,7 +1052,6 @@ export default function App() {
     () => [
       { id: 'remote', label: 'Remote', icon: <MonitorSmartphone className="h-[18px] w-[18px]" /> },
       { id: 'files', label: isEn ? 'File Transfer' : 'Transfer File', icon: <FolderOpen className="h-[18px] w-[18px]" /> },
-      { id: 'history', label: isEn ? 'History & Trust' : 'Riwayat', icon: <History className="h-[18px] w-[18px]" /> },
       { id: 'settings', label: isEn ? 'Settings' : 'Pengaturan', icon: <Settings className="h-[18px] w-[18px]" /> },
     ],
     [isEn],
@@ -1083,26 +1066,9 @@ export default function App() {
   const showMetrics = persisted?.settings.showPerformanceMetrics ?? true;
   const savedDevices = persisted?.savedDevices ?? [];
   const connectToSavedDevice = (dev: { deviceId9: string; lastIp: string; port: number }) => {
-    const live = devices.find((d) => d.id === dev.deviceId9);
     setTab('remote');
     setTargetIdInput(formatId9(dev.deviceId9));
-    if (live) {
-      api?.connect({
-        ip: live.ip,
-        port: live.port,
-        connectMethod: 'id',
-        targetId: dev.deviceId9,
-      });
-    } else if (dev.lastIp && dev.lastIp.startsWith('100.')) {
-      api?.connect({
-        ip: dev.lastIp,
-        port: dev.port,
-        connectMethod: 'ip',
-        targetId: dev.deviceId9,
-      });
-    } else {
-      api?.connectById(dev.deviceId9);
-    }
+    api?.connectById(dev.deviceId9);
   };
   // Mode layar penuh dihapus; hanya Mode Ringkas (default) dan Mode Jendela HP (pop-out)
   const isCompactPhonePopup = tab === 'remote' && session.status === 'connected' && isPhoneWindowMode;
@@ -1172,8 +1138,7 @@ export default function App() {
           ) : (
             <div className="flex flex-col gap-1">
               {savedDevices.map((dev) => {
-                const live = devices.find((d) => d.id === dev.deviceId9);
-                const isOnline = Boolean(onlineMap[dev.deviceId9] || live);
+                const isOnline = Boolean(onlineMap[dev.deviceId9]);
                 return (
                   <button
                     key={dev.deviceId9}
@@ -1340,18 +1305,6 @@ export default function App() {
                           {idUnlocked ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                         </button>
                       </div>
-                      {tailscaleIp && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            navigator.clipboard?.writeText(tailscaleIp);
-                            showToast(`IP Tailscale disalin: ${tailscaleIp}`);
-                          }}
-                          className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11.5px] font-semibold text-white hover:bg-white/25"
-                        >
-                          <span>Tailscale (Internet): {tailscaleIp}</span>
-                        </button>
-                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5">
@@ -1385,10 +1338,10 @@ export default function App() {
                   </div>
                 </section>
 
-                {/* Panel 1.5: Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet 4G/5G/beda Wi-Fi) */}
+                {/* Panel 1.5: Sambung murni via ID 9 Digit (tanpa deteksi otomatis LAN & tanpa IP) */}
                 <section className="workspace-panel p-5">
                   <h3 className="mb-3 text-[15px] font-semibold text-[var(--ink-primary)]">
-                    {isEn ? 'Connect via 9-Digit ID or Tailscale IP' : 'Sambung via ID 9 Digit atau IP Tailscale'}
+                    {isEn ? 'Connect via 9-Digit ID' : 'Sambung via ID 9 Digit'}
                   </h3>
                   <form onSubmit={handleConnectById} className="flex flex-wrap items-center gap-2.5">
                     <div className="flex flex-1 min-w-[220px] items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-2.5">
@@ -1396,17 +1349,12 @@ export default function App() {
                       <input
                         ref={idInputRef}
                         type="text"
-                        aria-label="ID 9 Digit atau IP Tailscale"
+                        aria-label="ID 9 Digit"
                         value={targetIdInput}
                         onChange={(e) => {
-                          const v = e.target.value;
-                          if (v.includes('.') || v.includes(':')) {
-                            setTargetIdInput(v.replace(/[^0-9.:]/g, ''));
-                          } else {
-                            setTargetIdInput(formatId9(v));
-                          }
+                          setTargetIdInput(formatId9(e.target.value));
                         }}
-                        placeholder={isEn ? 'ID (542 991 905) or Tailscale IP (100.x.x.x)' : 'ID (542 991 905) atau IP Tailscale (100.x.x.x)'}
+                        placeholder={isEn ? 'Enter 9-digit ID (e.g. 542 991 905)' : 'Masukkan ID 9 digit (contoh: 542 991 905)'}
                         className="tabular-nums w-full bg-transparent font-mono text-[14.5px] font-semibold tracking-wider text-[var(--ink-primary)] placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-[var(--ink-muted)] focus:outline-none"
                       />
                     </div>
@@ -1415,7 +1363,7 @@ export default function App() {
                       disabled={isResolvingId}
                       className="btn-capsule-primary px-6 py-2.5 text-[13px] font-semibold"
                     >
-                      {isResolvingId ? (isEn ? 'Searching...' : 'Mencari...') : isEn ? 'Connect' : 'Hubungkan'}
+                      {isResolvingId ? (isEn ? 'Connecting...' : 'Menghubungkan...') : isEn ? 'Connect' : 'Hubungkan'}
                     </button>
                   </form>
                 </section>
@@ -1454,8 +1402,7 @@ export default function App() {
                         </thead>
                         <tbody>
                           {savedDevices.map((dev) => {
-                            const live = devices.find((d) => d.id === dev.deviceId9);
-                            const isOnline = Boolean(onlineMap[dev.deviceId9] || live);
+                            const isOnline = Boolean(onlineMap[dev.deviceId9]);
                             return (
                               <tr
                                 key={dev.deviceId9}
@@ -2348,13 +2295,15 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={async () => {
-                    const next = await api?.regenerateId();
-                    if (next) {
-                      setPersisted(next);
-                      showToast('ID PC diperbarui.');
-                    }
-                  }}
+                  onClick={() =>
+                    requireIdPin(async () => {
+                      const next = await api?.regenerateId();
+                      if (next) {
+                        setPersisted(next);
+                        showToast('ID PC diperbarui.');
+                      }
+                    })
+                  }
                   className="btn-capsule-outline px-4 py-1.5 text-[12.5px] font-semibold"
                 >
                   {isEn ? 'Change ID' : 'Ganti ID'}
@@ -2632,40 +2581,6 @@ export default function App() {
                       Aplikasi sudah versi terbaru (v{updateResult.latestVersion}).
                     </span>
                   )}
-                </div>
-              )}
-            </section>
-
-            <section className="workspace-panel space-y-3 p-5">
-              <h3 className="text-[15px] font-semibold text-[var(--accent)]">
-                7. {isEn ? 'Diagnostics & Windows Firewall' : 'Diagnosa & Wizard Firewall'}
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const res = await api?.diagnoseNetwork(undefined, Number(manualPort) || DEFAULT_PORT);
-                    if (res) setDiagResult(res);
-                  }}
-                  className="btn-capsule-primary px-4 py-2 text-[12.5px] font-semibold"
-                >
-                  {isEn ? 'Run Diagnostics' : 'Jalankan Diagnosa'}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api?.exportLogs();
-                    showToast(isEn ? 'Safe logs copied' : 'Log aman disalin ke clipboard');
-                  }}
-                  className="btn-capsule-outline px-4 py-2 text-[12.5px] font-medium"
-                >
-                  {isEn ? 'Copy Safe Logs' : 'Salin Log Aman'}
-                </button>
-              </div>
-              {diagResult && (
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 font-mono text-[12px] text-[var(--ink-secondary)]">
-                  <div>IP LAN Utama: {diagResult.localIp}</div>
-                  <div>Adapter: {diagResult.interfaces.map((i) => `${i.name} (${i.address})`).join(', ') || '-'}</div>
                 </div>
               )}
             </section>

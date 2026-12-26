@@ -270,16 +270,9 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
 
-            LaunchedEffect(appState.settings.hideFromRecents) {
-                applyExcludeFromRecents(appState.settings.hideFromRecents)
-            }
-
-            LaunchedEffect(appState.settings.keepScreenOnStandby) {
-                if (appState.settings.keepScreenOnStandby) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
+            LaunchedEffect(Unit) {
+                applyExcludeFromRecents(true)
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
 
             MaterialTheme(colorScheme = if (darkTheme) MonochromeDarkColors else MonochromeLightColors) {
@@ -296,12 +289,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         HostRuntimeState.refreshLocalIp()
-        applyExcludeFromRecents(store.state.value.settings.hideFromRecents)
+        applyExcludeFromRecents(true)
         StandbyForegroundService.ensureRunning(this, includeMediaTypes = true)
     }
 
     override fun onPause() {
-        applyExcludeFromRecents(store.state.value.settings.hideFromRecents)
+        applyExcludeFromRecents(true)
         super.onPause()
     }
 
@@ -484,16 +477,9 @@ private fun MoremtaMainApp(
         }
     }
 
-    LaunchedEffect(selectedTab) {
-        if (selectedTab == 0 || selectedTab == 1) {
-            discoveryScanner.startScanning(
-                senderId = appState.deviceId9,
-                enableMdns = appState.settings.enableMdns,
-                enableUdp = appState.settings.enableUdpFallback,
-            )
-        } else {
-            discoveryScanner.stopScanning()
-        }
+    // Deteksi otomatis LAN (mDNS/UDP) dinonaktifkan — koneksi murni via ID 9 digit saja.
+    LaunchedEffect(Unit) {
+        discoveryScanner.stopScanning()
     }
 
     // Popup Terima/Tolak File Masuk
@@ -683,42 +669,26 @@ private fun MoremtaMainApp(
                         },
                         onPickFileToSend = { filePickerLauncher.launch("*/*") },
                         onQuickConnectDevice = { dev ->
-                            val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
                             selectedTab = 1
-                            if (live != null) {
-                                remoteClient.connect(live.ip, live.port, "id", dev.deviceId9, null)
-                            } else if (dev.lastIp.startsWith("100.")) {
-                                remoteClient.connect(dev.lastIp, dev.port, "ip", dev.deviceId9, null)
-                            } else {
-                                remoteClient.connectViaRelay(dev.deviceId9)
-                            }
+                            remoteClient.connectViaRelay(dev.deviceId9)
                         },
                         onConnectById = { rawInput ->
-                            val trimmed = rawInput.trim()
-                            val ipMatch = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").matchEntire(trimmed)
-                            if (ipMatch != null) {
-                                val targetIp = ipMatch.groupValues[1]
-                                val targetPort = ipMatch.groupValues[2].toIntOrNull() ?: ProtocolConstants.DEFAULT_PORT
-                                selectedTab = 1
-                                remoteClient.connect(targetIp, targetPort, "ip", null, null)
+                            val digits = CryptoUtils.normalizeDeviceId9(rawInput.trim())
+                            if (digits.length != 9) {
+                                Toast.makeText(
+                                    context,
+                                    if (isEn) "Enter a valid 9-digit ID." else "Masukkan ID 9 digit yang valid.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            } else if (digits == appState.deviceId9) {
+                                Toast.makeText(
+                                    context,
+                                    if (isEn) "That is this phone's own ID." else "ID ini milik HP Anda sendiri. Masukkan ID perangkat lain.",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
                             } else {
-                                val digits = CryptoUtils.normalizeDeviceId9(trimmed)
-                                if (digits == appState.deviceId9) {
-                                    Toast.makeText(
-                                        context,
-                                        if (isEn) "That is this phone's own ID." else "ID ini milik HP Anda sendiri. Masukkan ID perangkat lain.",
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                } else {
-                                    val live = discoveredDevices.firstOrNull { it.id == digits }
-                                    selectedTab = 1
-                                    if (live != null) {
-                                        remoteClient.connect(live.ip, live.port, "id", live.id, null)
-                                    } else {
-                                        // Otomatis sambung lewat Cloudflare Internet Relay jika beda Wi-Fi / 4G / 5G!
-                                        remoteClient.connectViaRelay(digits)
-                                    }
-                                }
+                                selectedTab = 1
+                                remoteClient.connectViaRelay(digits)
                             }
                         },
                         onUpdateSavedDeviceProfile = { id, newName, newAvatar -> store.updateSavedDeviceProfile(id, newName, newAvatar) },
@@ -800,9 +770,11 @@ private fun MoremtaMainApp(
                         certFp = certFingerprint,
                         isEn = isEn,
                         onRegenerateId = {
-                            val newId = store.regenerateDeviceId9()
-                            HostSessionManager.updateAdvertisedId(context, newId)
-                            Toast.makeText(context, "ID baru: ${CryptoUtils.formatDeviceId9(newId)}", Toast.LENGTH_SHORT).show()
+                            requireIdPin {
+                                val newId = store.regenerateDeviceId9()
+                                HostSessionManager.updateAdvertisedId(context, newId)
+                                Toast.makeText(context, "ID baru: ${CryptoUtils.formatDeviceId9(newId)}", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onUpdateSettings = { transform ->
                             store.updateSettings(transform)
@@ -1029,139 +1001,37 @@ private fun HostMonochromeScreen(
                         )
                     }
                 }
-                val tailscaleIp = remember(hostState.localIp) { NetworkUtils.getTailscaleIpv4() }
-                if (tailscaleIp != null) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { copyText(ctx, tailscaleIp, "IP Tailscale") },
-                    ) {
-                        Text(
-                            text = "Tailscale (Internet): $tailscaleIp • Salin",
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        )
-                    }
-                }
             }
         }
 
-        // 2-Column Status Cards: Kamera & Mikrofon HP (tanpa MediaProjection & tanpa Aksesibilitas!)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            TactileCard(modifier = Modifier.weight(1f), onClick = onRequestCameraMic) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SquircleIcon(Icons.Default.Videocam)
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (cameraGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                text = if (cameraGranted) "On" else "Off",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (cameraGranted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = if (isEn) "Camera" else "Kamera HP",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (cameraGranted) (if (isEn) "Front & Back ready" else "Depan & Belakang siap") else (if (isEn) "Tap to allow" else "Ketuk izinkan"),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            TactileCard(modifier = Modifier.weight(1f), onClick = onRequestCameraMic) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SquircleIcon(Icons.Default.Mic)
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (micGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                text = if (micGranted) "On" else "Off",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (micGranted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = if (isEn) "Microphone" else "Mikrofon HP",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (micGranted) (if (isEn) "Ready" else "Siap dipantau") else (if (isEn) "Tap to allow" else "Ketuk izinkan"),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-
-        // Sambung via ID 9 Digit (LAN) atau IP Tailscale (Internet 4G/5G/beda Wi-Fi)
+        // Sambung murni via ID 9 Digit (tanpa deteksi otomatis LAN / tanpa IP)
         TactileCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (isEn) "Connect via ID or Tailscale IP" else "Sambung via ID atau IP Tailscale",
+                    text = if (isEn) "Connect via 9-Digit ID" else "Sambung via ID 9 Digit",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
                 )
                 OutlinedTextField(
                     value = dashIdField,
                     onValueChange = { next ->
-                        val formatted = if (next.text.contains(".") || next.text.contains(":")) {
-                            next.text.filter { it.isDigit() || it == '.' || it == ':' }
-                        } else {
-                            formatTypingId9(next.text)
-                        }
+                        val formatted = formatTypingId9(next.text)
                         dashIdField = TextFieldValue(formatted, selection = TextRange(formatted.length))
                     },
-                    label = { Text("ID 9 Digit / IP Tailscale (100.x.x.x)") },
+                    label = { Text("Masukkan ID 9 Digit (mis. 542 991 905)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Button(
                     shape = RoundedCornerShape(999.dp),
                     onClick = {
-                        val raw = dashIdField.text.trim()
-                        val digits = CryptoUtils.normalizeDeviceId9(raw)
-                        if (raw.contains(".") || digits.length == 9) {
-                            onConnectById(raw)
+                        val digits = CryptoUtils.normalizeDeviceId9(dashIdField.text.trim())
+                        if (digits.length == 9) {
+                            onConnectById(digits)
                         } else {
                             Toast.makeText(
                                 ctx,
-                                if (isEn) "Enter 9-digit ID or Tailscale IP." else "Masukkan ID 9 digit atau IP Tailscale (misal 100.x.x.x).",
+                                if (isEn) "Enter a valid 9-digit ID." else "Masukkan ID 9 digit (contoh: 542 991 905).",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -1190,7 +1060,7 @@ private fun HostMonochromeScreen(
             }
         } else {
             appState.savedDevices.forEach { dev ->
-                val isOnline = onlineMap[dev.deviceId9] == true || discoveredDevices.any { it.id == dev.deviceId9 }
+                val isOnline = onlineMap[dev.deviceId9] == true
                 SavedDeviceCardItem(
                     dev = dev,
                     isOnline = isOnline,
@@ -2053,20 +1923,13 @@ private fun ControllerMonochromeScreen(
             }
         } else {
             savedDevices.forEach { dev ->
-                val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
-                val isOnline = onlineMap[dev.deviceId9] == true || live != null
+                val isOnline = onlineMap[dev.deviceId9] == true
                 SavedDeviceCardItem(
                     dev = dev,
                     isOnline = isOnline,
                     isEn = isEn,
                     onConnect = {
-                        if (live != null) {
-                            onConnect(live.ip, live.port, "id", dev.deviceId9, null)
-                        } else if (dev.lastIp.startsWith("100.")) {
-                            onConnect(dev.lastIp, dev.port, "ip", dev.deviceId9, null)
-                        } else {
-                            onConnect("relay", 443, "relay", dev.deviceId9, null)
-                        }
+                        onConnect("relay", 443, "relay", dev.deviceId9, null)
                     },
                     onRename = { ctrlEditTarget = dev },
                     onDelete = { onDeleteSavedDevice(dev.deviceId9) },
@@ -2094,119 +1957,61 @@ private fun FilesAndHistoryMonochromeScreen(
     onClearHistory: () -> Unit,
     onQuickConnect: (String, Int) -> Unit,
 ) {
-    // Full-Width Segmented Control Pill (mobile-ui-design §4)
-    var segment by remember { mutableIntStateOf(0) }
-
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text(
-            text = if (isEn) "Files & Activity" else "File & Riwayat",
+            text = if (isEn) "File Transfer" else "Transfer File",
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
         )
 
-        Surface(
+        Button(
+            onClick = onPickFile,
+            enabled = hostState.connectedClientName != null,
             shape = RoundedCornerShape(999.dp),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 3.dp,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
         ) {
-            Row(modifier = Modifier.padding(4.dp)) {
-                listOf(
-                    0 to (if (isEn) "File Transfer" else "Transfer File"),
-                    1 to (if (isEn) "History & Trust" else "Riwayat & Trust"),
-                ).forEach { (idx, label) ->
-                    val active = segment == idx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
-                            .clickable { segment = idx }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            Text(
+                if (hostState.connectedClientName != null) {
+                    if (isEn) "Send File to ${hostState.connectedClientName}" else "Kirim File ke ${hostState.connectedClientName}"
+                } else {
+                    if (isEn) "Connect a controller to send files" else "Hubungkan laptop untuk mengirim file"
+                },
+            )
         }
 
-        if (segment == 0) {
-            Button(
-                onClick = onPickFile,
-                enabled = hostState.connectedClientName != null,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) {
+        if (hostState.transfers.isEmpty()) {
+            TactileCard(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    if (hostState.connectedClientName != null) {
-                        if (isEn) "Send File to ${hostState.connectedClientName}" else "Kirim File ke ${hostState.connectedClientName}"
-                    } else {
-                        if (isEn) "Connect a controller to send files" else "Hubungkan laptop untuk mengirim file"
-                    },
+                    if (isEn) "No file transfers yet." else "Belum ada transfer file.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(18.dp),
                 )
             }
-
-            if (hostState.transfers.isEmpty()) {
-                TactileCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        if (isEn) "No file transfers yet." else "Belum ada transfer file.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(18.dp),
-                    )
-                }
-            } else {
-                hostState.transfers.forEach { item ->
-                    TactileCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${if (item.direction == TransferDirection.INCOMING) "↓" else "↑"} ${item.fileName}", fontWeight = FontWeight.SemiBold)
-                                Text(item.status.name, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            LinearProgressIndicator(
-                                progress = { item.progress },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${formatBytes(item.bytesTransferred)} / ${formatBytes(item.sizeBytes)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                                if (item.status == TransferStatus.TRANSFERRING || item.status == TransferStatus.OFFERED) {
-                                    Text(
-                                        if (isEn) "Cancel" else "Batal",
-                                        color = MaterialTheme.colorScheme.error,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.clickable { onCancelTransfer(item.transferId) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         } else {
-            TactileCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (isEn) "Session History" else "Riwayat Sesi", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        if (appState.history.isNotEmpty()) {
-                            TextButton(onClick = onClearHistory) { Text(if (isEn) "Clear" else "Hapus") }
+            hostState.transfers.forEach { item ->
+                TactileCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${if (item.direction == TransferDirection.INCOMING) "↓" else "↑"} ${item.fileName}", fontWeight = FontWeight.SemiBold)
+                            Text(item.status.name, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    }
-                    if (appState.history.isEmpty()) {
-                        Text(if (isEn) "No sessions yet." else "Belum ada riwayat sesi.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        appState.history.forEach { entry ->
-                            Column {
-                                Text("${entry.remoteName} (${entry.direction})", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                                Text("${entry.remoteIp}:${entry.port} • ${entry.durationSeconds}s", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LinearProgressIndicator(
+                            progress = { item.progress },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${formatBytes(item.bytesTransferred)} / ${formatBytes(item.sizeBytes)}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            if (item.status == TransferStatus.TRANSFERRING || item.status == TransferStatus.OFFERED) {
+                                Text(
+                                    if (isEn) "Cancel" else "Batal",
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clickable { onCancelTransfer(item.transferId) },
+                                )
                             }
                         }
                     }
@@ -2273,41 +2078,47 @@ private fun SettingsMonochromeScreen(
                 shape = RoundedCornerShape(999.dp),
                 onClick = { onUpdateSettings { it.copy(deviceName = nameDraft.trim().ifBlank { it.deviceName }) } },
             ) { Text(if (isEn) "Save Name" else "Simpan Nama") }
-            SettingSwitchRow(if (isEn) "Keep Screen On" else "Jaga Layar Menyala", s.keepScreenOnStandby) { v ->
-                onUpdateSettings { it.copy(keepScreenOnStandby = v) }
-            }
-            SettingSwitchRow(
-                if (isEn) "Hide from Recent Apps (Anti-Close)" else "Sembunyikan dari Recent Apps (Anti-Close)",
-                s.hideFromRecents,
-            ) { v ->
-                onUpdateSettings { it.copy(hideFromRecents = v) }
-            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(if (isEn) "9-Digit Device ID" else "ID 9 Digit Perangkat", fontWeight = FontWeight.Medium, fontSize = 14.sp)
                     Text("••• ••• ••• (Terkunci PIN)", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = onRegenerateId) {
-                    Text(if (isEn) "Change ID" else "Ganti ID")
+                OutlinedButton(
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    onClick = onRegenerateId,
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Ganti ID", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (isEn) "Change" else "Ganti ID",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("PIN Keamanan ID (8 Angka)", fontWeight = FontWeight.Medium, fontSize = 14.sp)
                     Text("Wajib aktif & tidak dapat dihapus. Ubah via PIN lama atau sidik jari.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = { showChangePinDialog = true }) {
-                    Text("Ubah PIN")
+                OutlinedButton(
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    onClick = { showChangePinDialog = true },
+                ) {
+                    Text("Ubah PIN", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -2517,11 +2328,6 @@ private fun SettingsMonochromeScreen(
             Text("Moremta v${BuildConfig.VERSION_NAME}", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             Text("Dikembangkan oleh Herta Devlabs", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("Pengembang: Hamdani", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("IP Lokal: $localIp:${s.tcpPort}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("TLS SHA-256: ${certFp.take(28)}...", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = onExportSafeLogs, modifier = Modifier.fillMaxWidth()) {
-                Text(if (isEn) "Copy Safe Diagnostic Logs" else "Salin Log Diagnosa Aman")
-            }
         }
     }
 }

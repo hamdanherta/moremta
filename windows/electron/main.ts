@@ -12,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '3.7.0';
+const APP_VERSION = '3.8.0';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -89,10 +89,6 @@ function setupTray() {
         mainWindow?.show();
         mainWindow?.focus();
       },
-    },
-    {
-      label: 'Pindai Perangkat LAN',
-      click: () => discovery?.scanNow(),
     },
     { type: 'separator' },
     {
@@ -249,33 +245,11 @@ function registerIpc() {
   });
 
   ipcMain.handle('moremta:connect-by-id', async (_e, rawId: string) => {
-    const trimmed = rawId.trim();
-    const ipMatch = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/);
-    if (ipMatch) {
-      const targetIp = ipMatch[1];
-      const targetPort = ipMatch[2] ? Number(ipMatch[2]) : store.getState().settings.defaultPort;
-      wssClient.connect({
-        ip: targetIp,
-        port: targetPort,
-        connectMethod: 'ip',
-      });
-      return { ok: true, ip: targetIp, port: targetPort, name: targetIp };
-    }
-    const clean = trimmed.replace(/\D/g, '');
+    const clean = String(rawId || '').replace(/\D/g, '');
     if (clean.length !== 9) {
-      return { ok: false, error: 'Masukkan ID 9 digit (contoh: 482 917 305) atau IP Tailscale (contoh: 100.x.x.x).' };
+      return { ok: false, error: 'Masukkan ID 9 digit yang valid (contoh: 482 917 305).' };
     }
-    const found = await discovery.resolveById(clean, 1500);
-    if (found) {
-      wssClient.connect({
-        ip: found.ip,
-        port: found.port,
-        connectMethod: 'id',
-        targetId: found.id,
-      });
-      return { ok: true, ip: found.ip, port: found.port, name: found.name };
-    }
-    // Tidak di Wi-Fi lokal -> otomatis sambung lewat Cloudflare Internet Relay (4G/5G/Wi-Fi beda)!
+    // Koneksi murni via ID 9 digit lewat Cloudflare Relay (tanpa deteksi otomatis LAN & tanpa IP)
     wssClient.connect({
       ip: 'Cloudflare Relay',
       port: 443,
@@ -510,7 +484,8 @@ function registerIpc() {
     const cleanIds = Array.from(new Set((ids || []).map((id) => String(id).replace(/\D/g, '')).filter((id) => id.length === 9)));
     if (cleanIds.length === 0) return { status: {} };
     try {
-      const url = `${DEFAULT_RELAY_URL.replace(/\/+$/, '')}/status?ids=${cleanIds.join(',')}`;
+      const httpBase = DEFAULT_RELAY_URL.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/+$/, '');
+      const url = `${httpBase}/status?ids=${cleanIds.join(',')}`;
       const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
       if (!res.ok) return { status: {} };
       const data = (await res.json()) as { status?: Record<string, boolean> };
@@ -645,8 +620,7 @@ app.whenReady().then(() => {
   setupTray();
   applyAutoStartSetting(store.getState().settings.autoStartBackground !== false);
   wssHost.start();
-  syncHostAdvertisement();
-  discovery.start();
+  // Deteksi otomatis LAN (mDNS/UDP) dinonaktifkan sesuai mode murni ID 9 digit.
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

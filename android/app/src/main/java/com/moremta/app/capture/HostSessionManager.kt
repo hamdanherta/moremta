@@ -163,6 +163,7 @@ object HostSessionManager {
                 ensureStandbyListening(ctx)
             } else {
                 HostRuntimeState.refreshLocalIp()
+                relayHostClient?.ensureConnected()
             }
         }
     }
@@ -424,7 +425,7 @@ object HostSessionManager {
                 server.start()
                 wsServer = server
 
-                // Mulai juga koneksi outbound ke Cloudflare Relay agar bisa diakses dari internet (4G/5G/Wi-Fi beda)!
+                // Mulai koneksi outbound ke Cloudflare Relay agar terhubung murni via ID 9 digit (tanpa deteksi otomatis LAN)!
                 relayHostClient?.stop()
                 relayHostClient = RelayHostClient(
                     relayBaseUrl = RelayHostClient.DEFAULT_RELAY_URL,
@@ -432,21 +433,6 @@ object HostSessionManager {
                     certFingerprint = certFingerprint,
                     callbacks = hostCallbacks,
                 ).also { it.start() }
-
-                val discovery = LanDiscoveryManager(ctx, settings.udpDiscoveryPort)
-                discovery.startAdvertising(
-                    info = HostAdvertisementInfo(
-                        id = store.state.value.deviceId9,
-                        name = settings.deviceName,
-                        port = port,
-                        fpHint = certFingerprint,
-                        busy = false,
-                        ipConnectEnabled = settings.allowIpConnect,
-                    ),
-                    enableMdns = settings.enableMdns,
-                    enableUdp = settings.enableUdpFallback,
-                )
-                discoveryManager = discovery
 
                 val ip = NetworkUtils.getPrimaryLocalIpv4()
                 HostRuntimeState.update {
@@ -472,26 +458,12 @@ object HostSessionManager {
     }
 
     fun refreshAdvertisement(context: Context) {
-        val ctx = context.applicationContext
-        val store = MoremtaStore.getInstance(ctx.filesDir)
-        val settings = store.state.value.settings
-        val info = HostAdvertisementInfo(
-            id = store.state.value.deviceId9,
-            name = settings.deviceName,
-            port = activePort,
-            fpHint = certFingerprint,
-            busy = wsServer?.isBusy == true,
-            ipConnectEnabled = settings.allowIpConnect,
-        )
-        discoveryManager?.startAdvertising(
-            info = info,
-            enableMdns = settings.enableMdns,
-            enableUdp = settings.enableUdpFallback,
-        )
+        // Deteksi otomatis LAN (mDNS/UDP) dinonaktifkan sesuai mode murni ID 9 digit.
     }
 
     fun updateAdvertisedId(context: Context, newId: String) {
-        refreshAdvertisement(context)
+        // Putus room Relay ID lama & langsung pindah ke room ID baru agar ID lama 100% tidak bisa diakses lagi!
+        relayHostClient?.reconnectWithNewId()
     }
 
     fun attachMediaProjection(context: Context, projection: MediaProjection, onStoppedByOs: () -> Unit) {
