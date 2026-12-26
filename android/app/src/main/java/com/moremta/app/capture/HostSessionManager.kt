@@ -34,6 +34,7 @@ import com.moremta.app.protocol.HostStatePayload
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
 import com.moremta.app.protocol.InputTouchPayload
+import com.moremta.app.protocol.LocationUpdatePayload
 import com.moremta.app.protocol.ProtocolConstants
 import com.moremta.app.security.SecurePasswordStore
 import com.moremta.app.security.TlsCertificateManager
@@ -43,6 +44,7 @@ import com.moremta.app.server.PendingAuthPrompt
 import com.moremta.app.server.PendingFileOfferPrompt
 import com.moremta.app.server.RelayHostClient
 import com.moremta.app.transfer.FileTransferManager
+import com.moremta.app.util.DeviceTelemetryHelper
 import com.moremta.app.util.NetworkUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -211,6 +213,11 @@ object HostSessionManager {
                         override fun getCameraFacing(): String = cameraMicStreamer?.currentFacing ?: "back"
                         override fun isTorchEnabled(): Boolean = cameraMicStreamer?.torchEnabled ?: false
                         override fun isMicEnabled(): Boolean = cameraMicStreamer?.micEnabled ?: true
+                        override fun getBatteryStatus(): Pair<Int, Boolean> = DeviceTelemetryHelper.getBatteryStatus(ctx)
+                        override fun onLockDevice(): Boolean = DeviceTelemetryHelper.lockDeviceNow(ctx)
+                        override fun onRequestLocation(onResult: (LocationUpdatePayload?) -> Unit) {
+                            DeviceTelemetryHelper.fetchAccurateLocation(ctx, onResult)
+                        }
                         override fun onSwitchCamera(facing: String) {
                             cameraMicStreamer?.switchCamera(facing)
                         }
@@ -293,6 +300,7 @@ object HostSessionManager {
                                     errorMessage = null,
                                 )
                             }
+                            val (batPct, batChg) = DeviceTelemetryHelper.getBatteryStatus(ctx)
                             val stPayload = HostStatePayload(
                                 screenLocked = false,
                                 captureActive = true,
@@ -304,6 +312,8 @@ object HostSessionManager {
                                 torchEnabled = streamer.torchEnabled,
                                 micEnabled = streamer.micEnabled,
                                 mediaSource = "camera",
+                                batteryPercent = batPct,
+                                batteryCharging = batChg,
                             )
                             wsServer?.notifyHostState(stPayload)
                             relayHostClient?.notifyHostState(stPayload)

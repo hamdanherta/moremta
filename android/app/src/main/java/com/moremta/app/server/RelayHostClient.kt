@@ -6,9 +6,12 @@ import com.moremta.app.capture.EncodedVideoConfig
 import com.moremta.app.data.MoremtaStore
 import com.moremta.app.protocol.AuthAcceptPayload
 import com.moremta.app.protocol.CapabilitiesPayload
+import com.moremta.app.protocol.ErrorCodes
+import com.moremta.app.protocol.ErrorPayload
 import com.moremta.app.protocol.HelloAckPayload
 import com.moremta.app.protocol.HelloPayload
 import com.moremta.app.protocol.HostStatePayload
+import com.moremta.app.protocol.LocationUpdatePayload
 import com.moremta.app.protocol.MessageEnvelope
 import com.moremta.app.protocol.PingPayload
 import com.moremta.app.protocol.PongPayload
@@ -285,12 +288,38 @@ class RelayHostClient(
                         callbacks.onTogglePrivacyScreen()
                         sendHostStateNow()
                     }
+                    "lock_device" -> {
+                        val locked = callbacks.onLockDevice()
+                        if (!locked) {
+                            sendEnvelope(
+                                "error",
+                                ProtocolJson.encodeToJsonElement(
+                                    ErrorPayload(ErrorCodes.INTERNAL, "Aktifkan Admin Perangkat (Kunci Jarak Jauh) di Pengaturan HP Moremta.", true),
+                                ),
+                            )
+                        }
+                    }
+                    "request_location" -> {
+                        callbacks.onRequestLocation { loc ->
+                            if (loc != null) {
+                                sendEnvelope("location_update", ProtocolJson.encodeToJsonElement(loc))
+                            } else {
+                                sendEnvelope(
+                                    "error",
+                                    ProtocolJson.encodeToJsonElement(
+                                        ErrorPayload(ErrorCodes.INTERNAL, "Lokasi GPS HP tidak tersedia. Aktifkan Izin Lokasi & GPS di HP.", true),
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
     private fun sendHostStateNow() {
+        val (batPct, batChg) = callbacks.getBatteryStatus()
         sendEnvelope(
             "host_state",
             ProtocolJson.encodeToJsonElement(
@@ -305,6 +334,8 @@ class RelayHostClient(
                     torchEnabled = callbacks.isTorchEnabled(),
                     micEnabled = callbacks.isMicEnabled(),
                     mediaSource = "camera",
+                    batteryPercent = batPct,
+                    batteryCharging = batChg,
                 ),
             ),
         )

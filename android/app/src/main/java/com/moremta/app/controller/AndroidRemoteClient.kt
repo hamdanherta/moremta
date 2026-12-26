@@ -28,6 +28,7 @@ import com.moremta.app.protocol.HostStatePayload
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
 import com.moremta.app.protocol.InputTouchPayload
+import com.moremta.app.protocol.LocationUpdatePayload
 import com.moremta.app.protocol.MessageEnvelope
 import com.moremta.app.protocol.MonitorsListPayload
 import com.moremta.app.protocol.PingPayload
@@ -111,6 +112,9 @@ data class ControllerSessionState(
     val cameraFacing: String = "back",
     val torchEnabled: Boolean = false,
     val micEnabled: Boolean = false,
+    val batteryPercent: Int = -1,
+    val batteryCharging: Boolean = false,
+    val remoteLocation: LocationUpdatePayload? = null,
     val chatMessages: List<RemoteChatMessage> = emptyList(),
     val statusMessage: String = "Pilih perangkat di LAN atau masukkan IP/ID.",
     val errorMessage: String? = null,
@@ -444,6 +448,16 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "toggle_torch")))
     }
 
+    fun lockRemoteDevice() {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "lock_device")))
+    }
+
+    fun requestRemoteLocation() {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "request_location")))
+    }
+
     fun sendChat(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _state.value.status != ControllerConnStatus.CONNECTED) return
@@ -613,8 +627,15 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
                         torchEnabled = hs.torchEnabled,
                         micEnabled = hs.micEnabled,
                         mediaSource = hs.mediaSource,
+                        batteryPercent = if (hs.batteryPercent >= 0) hs.batteryPercent else it.batteryPercent,
+                        batteryCharging = hs.batteryCharging,
                     )
                 }
+            }
+
+            "location_update" -> {
+                val loc = runCatching { ProtocolJson.decodeFromJsonElement<LocationUpdatePayload>(env.payload) }.getOrNull() ?: return
+                _state.update { it.copy(remoteLocation = loc) }
             }
 
             "pong" -> {

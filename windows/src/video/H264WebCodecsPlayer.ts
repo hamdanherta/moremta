@@ -34,6 +34,7 @@ export class H264WebCodecsPlayer {
   private currentBitrateKbps = 0;
   private videoWidth = 0;
   private videoHeight = 0;
+  private rotationDeg: 0 | 90 | 180 | 270 = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -56,6 +57,33 @@ export class H264WebCodecsPlayer {
     if (this.canvas === nextCanvas) return;
     this.canvas = nextCanvas;
     this.ctx = nextCanvas.getContext('2d', { alpha: false, desynchronized: true });
+  }
+
+  setRotation(deg: 0 | 90 | 180 | 270): void {
+    this.rotationDeg = deg;
+  }
+
+  private drawRotated(source: CanvasImageSource, srcW: number, srcH: number): void {
+    const swap = this.rotationDeg === 90 || this.rotationDeg === 270;
+    const outW = swap ? srcH : srcW;
+    const outH = swap ? srcW : srcH;
+    if (this.canvas.width !== outW || this.canvas.height !== outH) {
+      this.canvas.width = outW;
+      this.canvas.height = outH;
+    }
+    this.videoWidth = outW;
+    this.videoHeight = outH;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (this.rotationDeg === 0) {
+      ctx.drawImage(source, 0, 0, srcW, srcH);
+      return;
+    }
+    ctx.save();
+    ctx.translate(outW / 2, outH / 2);
+    ctx.rotate((this.rotationDeg * Math.PI) / 180);
+    ctx.drawImage(source, -srcW / 2, -srcH / 2, srcW, srcH);
+    ctx.restore();
   }
 
   static isSupported(): boolean {
@@ -157,13 +185,7 @@ export class H264WebCodecsPlayer {
     createImageBitmap(blob)
       .then((bmp) => {
         try {
-          if (this.canvas.width !== bmp.width || this.canvas.height !== bmp.height) {
-            this.canvas.width = bmp.width;
-            this.canvas.height = bmp.height;
-          }
-          this.videoWidth = bmp.width;
-          this.videoHeight = bmp.height;
-          this.ctx?.drawImage(bmp, 0, 0);
+          this.drawRotated(bmp, bmp.width, bmp.height);
           this.decodedFrames += 1;
           this.fpsWindowFrames += 1;
           this.updateRateWindow('jpeg-emergency');

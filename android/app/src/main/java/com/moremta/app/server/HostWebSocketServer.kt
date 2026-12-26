@@ -28,6 +28,7 @@ import com.moremta.app.protocol.HostStatePayload
 import com.moremta.app.protocol.InputGesturePayload
 import com.moremta.app.protocol.InputKeyPayload
 import com.moremta.app.protocol.InputTouchPayload
+import com.moremta.app.protocol.LocationUpdatePayload
 import com.moremta.app.protocol.MessageEnvelope
 import com.moremta.app.protocol.PingPayload
 import com.moremta.app.protocol.PongPayload
@@ -102,6 +103,9 @@ interface HostServerCallbacks {
     fun getCameraFacing(): String = "back"
     fun isTorchEnabled(): Boolean = false
     fun isMicEnabled(): Boolean = true
+    fun getBatteryStatus(): Pair<Int, Boolean> = -1 to false
+    fun onLockDevice(): Boolean = false
+    fun onRequestLocation(onResult: (LocationUpdatePayload?) -> Unit) { onResult(null) }
     fun onSwitchCamera(facing: String) {}
     fun onSetTorch(enabled: Boolean): Boolean = false
     fun onSetMicEnabled(enabled: Boolean) {}
@@ -570,6 +574,21 @@ class HostWebSocketServer(
                         callbacks.onTogglePrivacyScreen()
                         sendHostStateNow(conn)
                     }
+                    "lock_device" -> {
+                        val locked = callbacks.onLockDevice()
+                        if (!locked) {
+                            sendError(conn, ErrorCodes.INTERNAL, "Aktifkan Admin Perangkat (Kunci Jarak Jauh) di Pengaturan HP Moremta.", recoverable = true)
+                        }
+                    }
+                    "request_location" -> {
+                        callbacks.onRequestLocation { loc ->
+                            if (loc != null) {
+                                sendEnvelope(conn, "location_update", ProtocolJson.encodeToJsonElement(loc))
+                            } else {
+                                sendError(conn, ErrorCodes.INTERNAL, "Lokasi GPS HP tidak tersedia. Aktifkan Izin Lokasi & GPS di HP.", recoverable = true)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -716,6 +735,7 @@ class HostWebSocketServer(
     }
 
     private fun sendHostStateNow(conn: WebSocket) {
+        val (batPct, batChg) = callbacks.getBatteryStatus()
         sendEnvelope(
             conn,
             "host_state",
@@ -726,11 +746,13 @@ class HostWebSocketServer(
                     captureMode = callbacks.getCaptureMode(),
                     accessibilityActive = false,
                     viewOnly = true,
-                    privacyScreen = false,
+                    privacyScreen = callbacks.isPrivacyScreenActive(),
                     cameraFacing = callbacks.getCameraFacing(),
                     torchEnabled = callbacks.isTorchEnabled(),
                     micEnabled = callbacks.isMicEnabled(),
                     mediaSource = "camera",
+                    batteryPercent = batPct,
+                    batteryCharging = batChg,
                 ),
             ),
         )

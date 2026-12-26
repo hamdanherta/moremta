@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -431,6 +432,24 @@ export class WindowsWssHost {
             captureMode: 'emergency_screenshot',
             accessibilityActive: true,
             viewOnly: persisted.settings.hostViewOnly,
+            batteryPercent: this.cachedBatteryPercent,
+            batteryCharging: this.cachedBatteryCharging,
+          });
+          this.refreshWindowsBattery().then(() => {
+            if (this.activeClient === ws && ws.readyState === WebSocket.OPEN) {
+              this.sendJson(ws, 'host_state', {
+                screenLocked: false,
+                captureActive: true,
+                captureMode: this.mediaSource === 'camera' ? 'camera_mic' : 'emergency_screenshot',
+                accessibilityActive: true,
+                viewOnly: this.store.getState().settings.hostViewOnly,
+                privacyScreen: this.privacyScreenActive,
+                mediaSource: this.mediaSource,
+                micEnabled: this.micEnabled,
+                batteryPercent: this.cachedBatteryPercent,
+                batteryCharging: this.cachedBatteryCharging,
+              });
+            }
           });
 
           this.sendMonitorsState(ws);
@@ -570,6 +589,22 @@ export class WindowsWssHost {
               privacyScreen: this.privacyScreenActive,
               mediaSource: this.mediaSource,
               micEnabled: this.micEnabled,
+              batteryPercent: this.cachedBatteryPercent,
+              batteryCharging: this.cachedBatteryCharging,
+            });
+          } else if (action === 'lock_device') {
+            this.inputInjector.performSystemAction('lock_screen');
+          } else if (action === 'request_location') {
+            this.fetchWindowsLocation().then((loc) => {
+              if (loc && ws.readyState === WebSocket.OPEN) {
+                this.sendJson(ws, 'location_update', loc);
+              } else if (ws.readyState === WebSocket.OPEN) {
+                this.sendJson(ws, 'error', {
+                  code: 'ERR_LOCATION_UNAVAILABLE',
+                  message: 'Lokasi PC belum tersedia. Aktifkan Location Services di Windows Settings.',
+                  recoverable: true,
+                });
+              }
             });
           }
           break;
@@ -854,6 +889,94 @@ export class WindowsWssHost {
     fs.writeFileSync(certPath, pems.cert, 'utf8');
     const x509 = new crypto.X509Certificate(pems.cert);
     return { keyPem: pems.private, certPem: pems.cert, fpHex: sha256Hex(x509.raw) };
+  }
+
+  private cachedBatteryPercent = -1;
+  private cachedBatteryCharging = false;
+
+  private refreshWindowsBattery(): Promise<void> {
+    return new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          '$b = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1; if ($b) { "$($b.EstimatedChargeRemaining)|$($b.BatteryStatus)" } else { "-1|0" }',
+        ],
+        { timeout: 4000 },
+        (err, stdout) => {
+          if (!err && stdout) {
+            const parts = stdout.trim().split('|');
+            const pct = Number(parts[0]);
+            const st = Number(parts[1]);
+            if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+              this.cachedBatteryPercent = Math.round(pct);
+              this.cachedBatteryCharging = st === 2 || st === 6 || st === 7 || st === 8 || st === 9;
+            }
+          }
+          resolve();
+        },
+      );
+    });
+  }
+
+  private async fetchWindowsLocation(): Promise<{
+    lat: number;
+    lng: number;
+    accuracyM: number;
+    provider: string;
+    timestampMs: number;
+  } | null> {
+    // 1. Coba Windows Location Service (Wi-Fi/GPS akurat via .NET GeoCoordinateWatcher)
+    const winLoc = await new Promise<{ lat: number; lng: number; accuracyM: number } | null>((resolve) => {
+      const ps = `
+Add-Type -AssemblyName System.Device
+$w = New-Object System.Device.Location.GeoCoordinateWatcher
+$w.TryStart($false, [TimeSpan]::FromMilliseconds(4500)) | Out-Null
+for ($i = 0; $i -lt 15; $i++) {
+  if (-not $w.Position.Location.IsUnknown) { break }
+  Start-Sleep -Milliseconds 250
+}
+$c = $w.Position.Location
+$w.Stop()
+if (-not $c.IsUnknown) { "$($c.Latitude)|$($c.Longitude)|$($c.HorizontalAccuracy)" } else { "" }
+`;
+      execFile('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 6500 }, (err, stdout) => {
+        if (!err && stdout && stdout.trim().includes('|')) {
+          const [latS, lngS, accS] = stdout.trim().split('|');
+          const lat = Number(latS);
+          const lng = Number(lngS);
+          const acc = Number(accS);
+          if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+            resolve({ lat, lng, accuracyM: Number.isFinite(acc) ? Math.round(acc) : 50 });
+            return;
+          }
+        }
+        resolve(null);
+      });
+    });
+    if (winLoc) {
+      return { ...winLoc, provider: 'windows_location', timestampMs: Date.now() };
+    }
+    // 2. Fallback akurat via IP Geolocation jika Windows Location Service dinonaktifkan
+    try {
+      const res = await fetch('https://ipwho.is/');
+      if (res.ok) {
+        const data = (await res.json()) as { success?: boolean; latitude?: number; longitude?: number };
+        if (data.success && typeof data.latitude === 'number' && typeof data.longitude === 'number') {
+          return {
+            lat: data.latitude,
+            lng: data.longitude,
+            accuracyM: 2500,
+            provider: 'ip_geo',
+            timestampMs: Date.now(),
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
   }
 
   private sendJson(ws: WebSocket, type: string, payload: Record<string, unknown>, id?: string) {

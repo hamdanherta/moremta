@@ -3,6 +3,9 @@ package com.moremta.app
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.admin.DevicePolicyManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -86,7 +89,9 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PhonelinkLock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Mouse
@@ -186,7 +191,9 @@ import com.moremta.app.security.SecurePasswordStore
 import com.moremta.app.security.TlsCertificateManager
 import com.moremta.app.transfer.TransferDirection
 import com.moremta.app.transfer.TransferStatus
+import com.moremta.app.security.MoremtaDeviceAdminReceiver
 import com.moremta.app.util.AndroidUpdateInfo
+import com.moremta.app.util.DeviceTelemetryHelper
 import com.moremta.app.util.GitHubUpdater
 import com.moremta.app.util.NetworkUtils
 import kotlinx.coroutines.launch
@@ -379,6 +386,8 @@ private fun MoremtaMainApp(
         val perms = buildList {
             add(Manifest.permission.CAMERA)
             add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
         }
         mediaPermLauncher.launch(perms.toTypedArray())
@@ -672,6 +681,11 @@ private fun MoremtaMainApp(
                         onSetMicEnabled = { remoteClient.setMicEnabled(it) },
                         onSwitchCamera = { remoteClient.switchCamera(it) },
                         onToggleTorch = { remoteClient.toggleTorch() },
+                        onLockDevice = {
+                            remoteClient.lockRemoteDevice()
+                            Toast.makeText(context, "Perintah kunci perangkat dikirim.", Toast.LENGTH_SHORT).show()
+                        },
+                        onRequestLocation = { remoteClient.requestRemoteLocation() },
                         onSendChat = { remoteClient.sendChat(it) },
                         onDisconnect = { remoteClient.disconnect() },
                     )
@@ -1159,6 +1173,8 @@ private fun ControllerMonochromeScreen(
     onSetMicEnabled: (Boolean) -> Unit,
     onSwitchCamera: (String) -> Unit,
     onToggleTorch: () -> Unit,
+    onLockDevice: () -> Unit,
+    onRequestLocation: () -> Unit,
     onSendChat: (String) -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -1166,6 +1182,7 @@ private fun ControllerMonochromeScreen(
     var textInput by remember { mutableStateOf("") }
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var showChatDialog by remember { mutableStateOf(false) }
+    var showLocationDialog by remember { mutableStateOf(false) }
     var chatDraft by remember { mutableStateOf("") }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     val ctx = LocalContext.current
@@ -1356,6 +1373,59 @@ private fun ControllerMonochromeScreen(
             fallbackAspect
         }
 
+        if (showLocationDialog) {
+            val loc = controllerState.remoteLocation
+            AlertDialog(
+                onDismissRequest = { showLocationDialog = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(22.dp),
+                title = { Text("Lokasi • ${controllerState.hostName}", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (loc != null) {
+                            Text(
+                                text = "${"%.6f".format(loc.lat)}, ${"%.6f".format(loc.lng)} (±${loc.accuracyM.toInt()}m)",
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            AndroidView(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                                factory = { webCtx ->
+                                    WebView(webCtx).apply {
+                                        settings.javaScriptEnabled = true
+                                        webViewClient = WebViewClient()
+                                        loadUrl("https://maps.google.com/maps?q=${loc.lat},${loc.lng}&z=17&output=embed")
+                                    }
+                                },
+                                update = { wv ->
+                                    val targetUrl = "https://maps.google.com/maps?q=${loc.lat},${loc.lng}&z=17&output=embed"
+                                    if (wv.url != targetUrl) wv.loadUrl(targetUrl)
+                                },
+                            )
+                        } else {
+                            Text(
+                                text = "Mengambil koordinat lokasi dari ${controllerState.hostName}...",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(shape = RoundedCornerShape(999.dp), onClick = onRequestLocation) {
+                        Text("Perbarui")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showLocationDialog = false }) { Text("Tutup") }
+                },
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1538,8 +1608,13 @@ private fun ControllerMonochromeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            val batText = if (controllerState.batteryPercent >= 0) {
+                                " • ${if (controllerState.batteryCharging) "⚡" else "🔋"}${controllerState.batteryPercent}%"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "${controllerState.hostName} • ${controllerState.rxFps} FPS • ${controllerState.pingMs ?: "-"} ms",
+                                text = "${controllerState.hostName}$batText • ${controllerState.rxFps} FPS • ${controllerState.pingMs ?: "-"} ms",
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -1687,6 +1762,23 @@ private fun ControllerMonochromeScreen(
 
                     IconButton(onClick = { showKeyboardDialog = true }) {
                         Icon(Icons.Default.Keyboard, contentDescription = "Keyboard & Shortcut")
+                    }
+                    IconButton(onClick = {
+                        showLocationDialog = true
+                        onRequestLocation()
+                    }) {
+                        Icon(
+                            Icons.Default.LocationOn,
+                            contentDescription = "Lokasi Perangkat",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    IconButton(onClick = onLockDevice) {
+                        Icon(
+                            Icons.Default.PhonelinkLock,
+                            contentDescription = "Kunci Perangkat Jarak Jauh",
+                            tint = Color(0xFFF59E0B),
+                        )
                     }
                     IconButton(onClick = { showChatDialog = true }) {
                         Icon(
@@ -2270,9 +2362,22 @@ private fun SettingsMonochromeScreen(
         }
 
         // 5. Wizard Izin & Diagnosa
+        val locationGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val deviceAdminActive = DeviceTelemetryHelper.isDeviceAdminActive(context)
         SettingsGroupCard(if (isEn) "5. Permissions & Diagnostics" else "5. Wizard Izin & Diagnosa") {
             PermissionRow(if (isEn) "Camera Permission" else "Izin Kamera (Depan & Belakang)", cameraGranted, onRequestCameraMic)
             PermissionRow(if (isEn) "Microphone Permission" else "Izin Mikrofon", micGranted, onRequestCameraMic)
+            PermissionRow(if (isEn) "GPS Location Permission" else "Izin Lokasi GPS Akurat", locationGranted, onRequestCameraMic)
+            PermissionRow(if (isEn) "Remote Lock (Device Admin)" else "Admin Perangkat (Kunci Jarak Jauh)", deviceAdminActive) {
+                val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                    putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, MoremtaDeviceAdminReceiver.componentName(context))
+                    putExtra(
+                        DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                        "Diperlukan agar Anda dapat mengunci layar HP ini dari jarak jauh lewat Moremta.",
+                    )
+                }
+                runCatching { context.startActivity(intent) }
+            }
             PermissionRow(if (isEn) "Overlay Popup" else "Izin Overlay Popup", overlayGranted) {
                 context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
             }

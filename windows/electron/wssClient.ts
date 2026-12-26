@@ -70,6 +70,15 @@ export interface SessionSnapshot {
   torchEnabled: boolean;
   micEnabled: boolean;
   mediaSource: 'screen' | 'camera';
+  batteryPercent: number;
+  batteryCharging: boolean;
+  remoteLocation: {
+    lat: number;
+    lng: number;
+    accuracyM: number;
+    provider: string;
+    timestampMs: number;
+  } | null;
   chatMessages: ChatMessageRecord[];
   certFingerprint: string;
   sasCode: string;
@@ -682,7 +691,27 @@ export class MoremtaWssClient {
           torchEnabled: typeof p.torchEnabled === 'boolean' ? p.torchEnabled : this.snapshot.torchEnabled,
           micEnabled: typeof p.micEnabled === 'boolean' ? p.micEnabled : this.snapshot.micEnabled,
           mediaSource: p.mediaSource === 'camera' ? 'camera' : 'screen',
+          batteryPercent: typeof p.batteryPercent === 'number' ? p.batteryPercent : this.snapshot.batteryPercent,
+          batteryCharging: typeof p.batteryCharging === 'boolean' ? p.batteryCharging : this.snapshot.batteryCharging,
         });
+        break;
+      }
+
+      case 'location_update': {
+        const lat = Number(p.lat);
+        const lng = Number(p.lng);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          this.updateSnapshot({
+            ...this.snapshot,
+            remoteLocation: {
+              lat,
+              lng,
+              accuracyM: Number(p.accuracyM) || 0,
+              provider: String(p.provider || 'gps'),
+              timestampMs: Number(p.timestampMs) || Date.now(),
+            },
+          });
+        }
         break;
       }
 
@@ -972,6 +1001,9 @@ export class MoremtaWssClient {
       torchEnabled: false,
       micEnabled: true,
       mediaSource: 'screen',
+      batteryPercent: -1,
+      batteryCharging: false,
+      remoteLocation: null,
       chatMessages: [],
       certFingerprint: '',
       sasCode: '',

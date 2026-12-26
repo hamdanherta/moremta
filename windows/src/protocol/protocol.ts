@@ -82,7 +82,17 @@ export interface HostStatePayload {
   captureMode: string;
   accessibilityActive: boolean;
   viewOnly?: boolean;
+  batteryPercent?: number;
+  batteryCharging?: boolean;
   reason?: string | null;
+}
+
+export interface LocationUpdatePayload {
+  lat: number;
+  lng: number;
+  accuracyM: number;
+  provider: string;
+  timestampMs: number;
 }
 
 export interface PongPayload {

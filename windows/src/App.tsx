@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  Battery,
+  BatteryCharging,
   Camera,
   Clipboard,
   EyeOff,
@@ -9,6 +11,7 @@ import {
   History,
   Keyboard,
   Lock,
+  MapPin,
   Maximize2,
   MessageSquare,
   Mic,
@@ -21,6 +24,7 @@ import {
   Pin,
   QrCode,
   RefreshCw,
+  RotateCw,
   Search,
   Send,
   Settings,
@@ -81,6 +85,15 @@ interface SessionSnapshot {
   torchEnabled?: boolean;
   micEnabled?: boolean;
   mediaSource?: 'screen' | 'camera';
+  batteryPercent?: number;
+  batteryCharging?: boolean;
+  remoteLocation?: {
+    lat: number;
+    lng: number;
+    accuracyM: number;
+    provider: string;
+    timestampMs: number;
+  } | null;
   chatMessages: Array<{ id: string; sender: string; text: string; ts: number; fromMe: boolean }>;
   certFingerprint: string;
   sasCode: string;
@@ -383,6 +396,8 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isPhoneWindowMode, setIsPhoneWindowMode] = useState(false);
   const [phoneWindowPinned, setPhoneWindowPinned] = useState(true);
+  const [previewRotation, setPreviewRotation] = useState<0 | 90 | 180 | 270>(0);
+  const [showLocationModal, setShowLocationModal] = useState(false);
   const [dismissedErrorText, setDismissedErrorText] = useState<string | null>(null);
   const [showShortcutsBar, setShowShortcutsBar] = useState(false);
   const [showChatPanel, setShowChatPanel] = useState(false);
@@ -454,6 +469,10 @@ export default function App() {
       api?.sendVideoControl({ action: 'request_keyframe' });
     }
   }, [session.status, isPhoneWindowMode, tab, api]);
+
+  useEffect(() => {
+    playerRef.current?.setRotation(previewRotation);
+  }, [previewRotation]);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioNextTimeRef = useRef<number>(0);
@@ -541,6 +560,7 @@ export default function App() {
             (err) => showToast(err),
             () => api.sendVideoControl({ action: 'request_keyframe' }),
           );
+          playerRef.current.setRotation(previewRotation);
         } else if (playerRef.current.getCanvas() !== canvasRef.current) {
           playerRef.current.setCanvas(canvasRef.current);
         }
@@ -1364,7 +1384,9 @@ export default function App() {
               <section className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-[var(--surface-panel)] p-2 shadow-lg">
                 <div className="mb-1.5 flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-row)] pb-1.5">
                   <span className="truncate text-[12px] font-bold text-[var(--ink-primary)]">
-                    {session.hostName}{showMetrics ? ` • ${stats.fps} FPS` : ''}
+                    {session.hostName}
+                    {typeof session.batteryPercent === 'number' && session.batteryPercent >= 0 ? ` • ${session.batteryPercent}%` : ''}
+                    {showMetrics ? ` • ${stats.fps} FPS` : ''}
                   </span>
                   <div className="flex items-center gap-1">
                     <button
@@ -1424,6 +1446,36 @@ export default function App() {
                           ) : (
                             <MicOff className="h-3 w-3" aria-hidden="true" />
                           )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
+                          title="Putar Preview (Portrait / Landscape)"
+                          className="btn-capsule-outline rounded-full p-1"
+                        >
+                          <RotateCw className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowLocationModal(true);
+                            api?.sendVideoControl({ action: 'request_location' });
+                          }}
+                          title="Lacak Lokasi GPS HP"
+                          className="btn-capsule-outline rounded-full p-1"
+                        >
+                          <MapPin className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            api?.sendVideoControl({ action: 'lock_device' });
+                            showToast('Perintah kunci layar dikirim.');
+                          }}
+                          title="Kunci Layar HP Jarak Jauh"
+                          className="btn-capsule-outline rounded-full p-1"
+                        >
+                          <Lock className="h-3 w-3" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
@@ -1517,6 +1569,23 @@ export default function App() {
                       <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
                       {session.hostName}
                     </span>
+                    {typeof session.batteryPercent === 'number' && session.batteryPercent >= 0 && (
+                      <span
+                        title={session.batteryCharging ? 'Sedang mengisi daya' : 'Status baterai perangkat target'}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono text-[11.5px] font-semibold ${
+                          session.batteryPercent <= 20
+                            ? 'bg-red-500/15 text-red-500'
+                            : 'bg-emerald-500/15 text-emerald-500'
+                        }`}
+                      >
+                        {session.batteryCharging ? (
+                          <BatteryCharging className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Battery className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{session.batteryPercent}%</span>
+                      </span>
+                    )}
                     {session.viewOnly && (
                       <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">
                         {isEn ? 'View Only' : 'Lihat Saja'}
@@ -1606,6 +1675,17 @@ export default function App() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => setPreviewRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
+                          title="Ubah tampilan preview HP antara Portrait dan Landscape"
+                          className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
+                            previewRotation === 90 || previewRotation === 270 ? 'btn-capsule-primary' : 'btn-capsule-outline'
+                          }`}
+                        >
+                          <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{previewRotation === 90 || previewRotation === 270 ? 'Landscape' : 'Portrait'}</span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => api?.sendVideoControl({ action: 'toggle_privacy_screen' })}
                           title={isEn ? 'Darken Target Phone Screen' : 'Gelapkan Layar HP Target (butuh izin Overlay di HP)'}
                           className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
@@ -1653,6 +1733,30 @@ export default function App() {
                         </button>
                       </>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowLocationModal(true);
+                        api?.sendVideoControl({ action: 'request_location' });
+                      }}
+                      title="Deteksi & lihat lokasi perangkat di peta"
+                      className="btn-capsule-outline flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                    >
+                      <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Location' : 'Lokasi'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        api?.sendVideoControl({ action: 'lock_device' });
+                        showToast(isEn ? 'Lock command sent.' : 'Perintah kunci perangkat dikirim.');
+                      }}
+                      title="Kunci layar perangkat target jarak jauh"
+                      className="btn-capsule-outline flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                    >
+                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Lock Device' : 'Kunci Layar'}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setShowChatPanel((v) => !v)}
@@ -2512,6 +2616,60 @@ export default function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* MODAL: LOKASI PERANGKAT (EMBEDDED MAPS LANGSUNG DI MOREMTA) */}
+      {showLocationModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel flex w-full max-w-2xl flex-col gap-3 p-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
+                  {isEn ? `Device Location • ${session.hostName}` : `Lokasi Perangkat • ${session.hostName}`}
+                </h2>
+                {session.remoteLocation ? (
+                  <p className="tabular-nums font-mono text-[12px] text-[var(--ink-muted)]">
+                    {session.remoteLocation.lat.toFixed(6)}, {session.remoteLocation.lng.toFixed(6)} • Akurasi ±
+                    {Math.round(session.remoteLocation.accuracyM)}m ({session.remoteLocation.provider})
+                  </p>
+                ) : (
+                  <p className="text-[12.5px] text-[var(--ink-muted)]">
+                    Sedang mengambil titik lokasi GPS akurat dari perangkat target...
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => api?.sendVideoControl({ action: 'request_location' })}
+                  className="btn-capsule-outline px-3 py-1.5 text-[12px] font-semibold"
+                >
+                  Perbarui GPS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLocationModal(false)}
+                  className="btn-capsule-primary px-4 py-1.5 text-[12px] font-semibold"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+            <div className="h-[400px] w-full overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+              {session.remoteLocation ? (
+                <iframe
+                  title="Peta Lokasi Perangkat"
+                  className="h-full w-full border-0"
+                  src={`https://maps.google.com/maps?q=${session.remoteLocation.lat},${session.remoteLocation.lng}&z=17&output=embed`}
+                />
+              ) : (
+                <div className="flex h-full items-center justify-center text-[13px] text-[var(--ink-muted)]">
+                  Menunggu koordinat dari {session.hostName}...
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

@@ -199,7 +199,18 @@ data class HostStatePayload(
     val torchEnabled: Boolean = false,
     val micEnabled: Boolean = true,
     val mediaSource: String = "camera",
+    val batteryPercent: Int = -1,
+    val batteryCharging: Boolean = false,
     val reason: String? = null,
+)
+
+@Serializable
+data class LocationUpdatePayload(
+    val lat: Double,
+    val lng: Double,
+    val accuracyM: Float = 0f,
+    val provider: String = "gps",
+    val timestampMs: Long = System.currentTimeMillis(),
 )
 
 // --- Input ---
