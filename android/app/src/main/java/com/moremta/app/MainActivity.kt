@@ -1650,13 +1650,6 @@ private fun ControllerMonochromeScreen(
                                     zoomScale = if (zoomScale >= 2.2f) 1f else zoomScale + 0.5f
                                 },
                             )
-                            Text(
-                                text = "720p",
-                                color = Color(0xFF93C5FD),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable { onPreset("balanced") },
-                            )
                         }
                     }
                 }
@@ -1724,15 +1717,16 @@ private fun ControllerMonochromeScreen(
                         Text(if (isEn) "Stop" else "Putus", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    IconButton(onClick = { useTrackpadMode = !useTrackpadMode }) {
-                        Icon(
-                            if (useTrackpadMode) Icons.Default.Mouse else Icons.Default.TouchApp,
-                            contentDescription = if (useTrackpadMode) "Trackpad" else "Touch",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                    if (isWindowsTarget && controllerState.mediaSource != "camera") {
+                        // === MODE LAYAR PC: Kontrol Mouse/Sentuh, Klik, Scroll, Keyboard + Switch ke Kamera PC ===
+                        IconButton(onClick = { useTrackpadMode = !useTrackpadMode }) {
+                            Icon(
+                                if (useTrackpadMode) Icons.Default.Mouse else Icons.Default.TouchApp,
+                                contentDescription = if (useTrackpadMode) "Trackpad" else "Touch",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
 
-                    if (isWindowsTarget) {
                         OutlinedButton(
                             onClick = { onGesture(InputGesturePayload("tap", cursorNormX, cursorNormY, durationMs = 40L)) },
                             shape = RoundedCornerShape(999.dp),
@@ -1760,59 +1754,22 @@ private fun ControllerMonochromeScreen(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.height(32.dp),
                         ) { Text("▼", fontSize = 11.5.sp) }
-                    }
 
-                    IconButton(onClick = { showKeyboardDialog = true }) {
-                        Icon(Icons.Default.Keyboard, contentDescription = "Keyboard & Shortcut")
-                    }
-                    IconButton(onClick = {
-                        showLocationDialog = true
-                        onRequestLocation()
-                    }) {
-                        Icon(
-                            Icons.Default.LocationOn,
-                            contentDescription = "Lokasi Perangkat",
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    IconButton(onClick = onLockDevice) {
-                        Icon(
-                            Icons.Default.PhonelinkLock,
-                            contentDescription = "Kunci Perangkat Jarak Jauh",
-                            tint = Color(0xFFF59E0B),
-                        )
-                    }
-                    IconButton(onClick = { showChatDialog = true }) {
-                        Icon(
-                            Icons.Default.Forum,
-                            contentDescription = "Chat",
-                            tint = if (controllerState.chatMessages.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    if (isWindowsTarget) {
-                        // Tombol switch Layar PC <-> Kamera Webcam PC
+                        IconButton(onClick = { showKeyboardDialog = true }) {
+                            Icon(Icons.Default.Keyboard, contentDescription = "Keyboard & Shortcut")
+                        }
+
                         OutlinedButton(
-                            onClick = {
-                                val next = if (controllerState.mediaSource == "camera") "screen" else "camera"
-                                onSetMediaSource(next)
-                            },
+                            onClick = { onSetMediaSource("camera") },
                             shape = RoundedCornerShape(999.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                             modifier = Modifier.height(32.dp),
                         ) {
-                            Icon(
-                                if (controllerState.mediaSource == "camera") Icons.Default.DesktopWindows else Icons.Default.Videocam,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp),
-                            )
+                            Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(
-                                if (controllerState.mediaSource == "camera") "Layar PC" else "Kamera PC",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Text("Kamera PC", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        // Tombol dengar Mic Laptop
+
                         IconButton(onClick = { onSetMicEnabled(!controllerState.micEnabled) }) {
                             Icon(
                                 if (controllerState.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
@@ -1827,15 +1784,68 @@ private fun ControllerMonochromeScreen(
                                 tint = if (controllerState.privacyScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                        IconButton(onClick = onToggleLockInput) {
+                        IconButton(onClick = {
+                            showLocationDialog = true
+                            onRequestLocation()
+                        }) {
                             Icon(
-                                Icons.Default.Lock,
-                                contentDescription = "Kunci Input PC",
-                                tint = if (controllerState.inputLocked) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
+                                Icons.Default.LocationOn,
+                                contentDescription = "Lokasi Perangkat",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(onClick = onLockDevice) {
+                            Icon(
+                                Icons.Default.PhonelinkLock,
+                                contentDescription = "Kunci Perangkat Jarak Jauh",
+                                tint = Color(0xFFF59E0B),
+                            )
+                        }
+                    } else if (isWindowsTarget && controllerState.mediaSource == "camera") {
+                        // === MODE KAMERA PC: Navigasi khusus pantau kamera & mic (sama ringkasnya seperti PC kontrol HP) ===
+                        OutlinedButton(
+                            onClick = { onSetMediaSource("screen") },
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp),
+                        ) {
+                            Icon(Icons.Default.DesktopWindows, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Layar PC", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(onClick = { onSetMicEnabled(!controllerState.micEnabled) }) {
+                            Icon(
+                                if (controllerState.micEnabled) Icons.Default.Mic else Icons.Default.MicOff,
+                                contentDescription = "Mikrofon PC",
+                                tint = if (controllerState.micEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        IconButton(onClick = onTogglePrivacy) {
+                            Icon(
+                                if (controllerState.privacyScreen) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Gelapkan Layar PC",
+                                tint = if (controllerState.privacyScreen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        IconButton(onClick = {
+                            showLocationDialog = true
+                            onRequestLocation()
+                        }) {
+                            Icon(
+                                Icons.Default.LocationOn,
+                                contentDescription = "Lokasi Perangkat",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(onClick = onLockDevice) {
+                            Icon(
+                                Icons.Default.PhonelinkLock,
+                                contentDescription = "Kunci Perangkat Jarak Jauh",
+                                tint = Color(0xFFF59E0B),
                             )
                         }
                     } else {
-                        // HP -> HP: Kontrol Kamera Depan/Belakang + Flash + Mic
+                        // === HP -> HP: Kontrol Kamera Depan/Belakang + Flash + Mic + Lokasi + Kunci ===
                         IconButton(onClick = {
                             onSwitchCamera(if (controllerState.cameraFacing == "back") "front" else "back")
                         }) {
@@ -1859,28 +1869,23 @@ private fun ControllerMonochromeScreen(
                                 tint = if (controllerState.micEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                    }
-                    IconButton(onClick = { onKey(InputKeyPayload("system", "back")) }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                    IconButton(onClick = { onKey(InputKeyPayload("system", "home")) }) {
-                        Icon(Icons.Default.Home, contentDescription = "Home")
-                    }
-                    IconButton(onClick = { onKey(InputKeyPayload("system", "volume_down")) }) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Vol-")
-                    }
-                    IconButton(onClick = { onKey(InputKeyPayload("system", "volume_up")) }) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Vol+")
-                    }
-                    IconButton(onClick = onSendClipboard) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Clipboard")
-                    }
-                    IconButton(onClick = onToggleDayNight) {
-                        Icon(
-                            if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                            contentDescription = if (isDarkTheme) "Siang" else "Malam",
-                            tint = if (isDarkTheme) Color(0xFFFBBF24) else MaterialTheme.colorScheme.primary,
-                        )
+                        IconButton(onClick = {
+                            showLocationDialog = true
+                            onRequestLocation()
+                        }) {
+                            Icon(
+                                Icons.Default.LocationOn,
+                                contentDescription = "Lokasi Perangkat",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(onClick = onLockDevice) {
+                            Icon(
+                                Icons.Default.PhonelinkLock,
+                                contentDescription = "Kunci Perangkat Jarak Jauh",
+                                tint = Color(0xFFF59E0B),
+                            )
+                        }
                     }
                 }
             }
@@ -2234,36 +2239,13 @@ private fun SettingsMonochromeScreen(
             }
         }
 
-        // 3. Kualitas, Kelancaran & Folder File (1 pengaturan tunggal, rapi tanpa tombol teknis yang tidak perlu)
-        SettingsGroupCard(if (isEn) "3. Quality, Smoothness & Files" else "3. Kualitas, Kelancaran & File") {
+        // 3. Performa & Folder File (Kualitas video dikunci tertinggi & stabil 60 FPS+)
+        SettingsGroupCard(if (isEn) "3. Performance & Files" else "3. Performa & File") {
             Text(
-                if (isEn) "Single setting for image quality, speed & smoothness" else "Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran",
+                if (isEn) "Video smoothness is locked to highest stable performance (60 FPS+)." else "Kelancaran video otomatis dikunci pada performa tertinggi & paling stabil (60 FPS+).",
                 fontSize = 12.5.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    "lan_smooth" to (if (isEn) "Smooth" else "Lancar"),
-                    "balanced" to (if (isEn) "Balanced" else "Seimbang"),
-                    "cross_network" to (if (isEn) "Saver" else "Hemat"),
-                ).forEach { (code, label) ->
-                    PillChoice(
-                        label = label,
-                        selected = s.networkProfile == code,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        val mappedPreset = when (code) {
-                            "lan_smooth" -> "default"
-                            "cross_network" -> "data_saver"
-                            else -> "balanced"
-                        }
-                        onUpdateSettings { it.copy(networkProfile = code, videoPreset = mappedPreset) }
-                    }
-                }
-            }
             SettingSwitchRow(
                 if (isEn) "Show WSS / FPS / Ping statistics" else "Tampilkan statistik WSS / FPS / Ping",
                 s.showPerformanceMetrics,

@@ -131,7 +131,7 @@ export class WindowsStore {
         preventSleepWhileHosting: true,
         defaultCameraDeviceId: '',
         defaultMicDeviceId: '',
-        videoPreset: 'balanced',
+        videoPreset: 'default',
         networkProfile: 'lan_smooth',
         showPerformanceMetrics: true,
         enableKeyboardShortcuts: true,
@@ -165,11 +165,13 @@ export class WindowsStore {
           settings: {
             ...defaults.settings,
             ...(parsed.settings || {}),
-            // Pengaturan inti yang selalu aktif sesuai spesifikasi v3.9.5
+            // Pengaturan inti yang selalu aktif sesuai spesifikasi v4.0.0
             minimizeToTray: true,
             autoStartBackground: true,
             hostEnabled: true,
             hostViewOnly: false,
+            networkProfile: 'lan_smooth',
+            videoPreset: 'default',
           },
           hostPassword: parsed.hostPassword || null,
           savedDevices: Array.isArray(parsed.savedDevices) ? parsed.savedDevices : [],

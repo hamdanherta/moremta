@@ -58,9 +58,9 @@ data class AppSettings(
     val passwordAutoApprove: Boolean = true,
     val viewOnlyDefault: Boolean = false,
     val allowIpConnect: Boolean = true,
-    // 3. Tampilan & Video / Kelancaran
-    val videoPreset: String = "balanced", // "default" | "balanced" | "data_saver"
-    val networkProfile: String = "lan_smooth", // "lan_smooth" | "balanced" | "cross_network"
+    // 3. Tampilan & Video / Kelancaran (dikunci tertinggi stabil 60 FPS+)
+    val videoPreset: String = "default",
+    val networkProfile: String = "lan_smooth",
     val adaptiveBitrate: Boolean = true,
     val enableEmergencyScreenshot: Boolean = true,
     val showPerformanceMetrics: Boolean = true,
@@ -115,7 +115,14 @@ class MoremtaStore(private val storageDir: File) {
             val loaded = runCatching {
                 ProtocolJson.decodeFromString<PersistedAppState>(file.readText())
             }.getOrNull()
-            if (loaded != null) return loaded
+            if (loaded != null) {
+                return loaded.copy(
+                    settings = loaded.settings.copy(
+                        videoPreset = "default",
+                        networkProfile = "lan_smooth",
+                    ),
+                )
+            }
         }
         val fresh = PersistedAppState()
         writeToDisk(fresh)

@@ -6,7 +6,6 @@ import {
   BatteryCharging,
   Briefcase,
   Camera,
-  Clipboard,
   Eye,
   EyeOff,
   Fingerprint,
@@ -17,7 +16,6 @@ import {
   Keyboard,
   Lock,
   MapPin,
-  MessageSquare,
   Mic,
   MicOff,
   Monitor,
@@ -502,8 +500,6 @@ export default function App() {
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [dismissedErrorText, setDismissedErrorText] = useState<string | null>(null);
   const [showShortcutsBar, setShowShortcutsBar] = useState(false);
-  const [showChatPanel, setShowChatPanel] = useState(false);
-  const [chatDraft, setChatDraft] = useState('');
   const [livePointer, setLivePointer] = useState<{ xPct: number; yPct: number; active: boolean } | null>(null);
   const lastMoveSentRef = useRef<number>(0);
   const disconnectingRef = useRef<boolean>(false);
@@ -1041,7 +1037,6 @@ export default function App() {
   const handleDisconnectNow = () => {
     disconnectingRef.current = true;
     playerRef.current?.reset();
-    setShowChatPanel(false);
     setShowShortcutsBar(false);
     setSession((prev) => ({
       ...prev,
@@ -1550,16 +1545,6 @@ export default function App() {
                         ))}
                       </select>
                     )}
-                    <select
-                      aria-label="Preset kualitas video"
-                      value={session.videoPreset}
-                      onChange={(e) => api?.sendVideoControl({ action: 'set_preset', preset: e.target.value })}
-                      className="rounded-full border border-[var(--border-hairline)] bg-[var(--surface-panel)] px-2.5 py-1 text-[12px] font-medium text-[var(--ink-primary)]"
-                    >
-                      <option value="default">Lancar (60 FPS)</option>
-                      <option value="balanced">Seimbang (30 FPS)</option>
-                      <option value="data_saver">Hemat (15 FPS)</option>
-                    </select>
                     {session.hostPlatform === 'android' ? (
                       <>
                         <button
@@ -1694,28 +1679,6 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setShowChatPanel((v) => !v)}
-                      title="Chat 2 Arah"
-                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium ${
-                        showChatPanel ? 'btn-capsule-primary' : 'btn-capsule-outline'
-                      }`}
-                    >
-                      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Chat{session.chatMessages.length > 0 ? ` (${session.chatMessages.length})` : ''}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const r = await api?.sendClipboard();
-                        showToast(r?.ok ? `Clipboard dikirim (${r.length} karakter)` : r?.error || 'Gagal');
-                      }}
-                      className="btn-capsule-outline flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium"
-                    >
-                      <Clipboard className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Clipboard</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={handleScreenshot}
                       className="btn-capsule-outline flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium"
                     >
@@ -1739,13 +1702,6 @@ export default function App() {
                     >
                       <Upload className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>{isEn ? 'Send File' : 'Kirim File'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDisconnectNow}
-                      className="rounded-full bg-[var(--danger)] px-3 py-1 text-[12px] font-semibold text-white transition-transform active:scale-95"
-                    >
-                      {isEn ? 'Disconnect' : 'Putus'}
                     </button>
                   </div>
                 </div>
@@ -1801,65 +1757,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {showChatPanel && (
-                    <div className="workspace-panel absolute bottom-3 right-3 z-30 flex h-72 w-80 flex-col border border-[var(--border-hairline)] p-3 shadow-2xl">
-                      <div className="mb-2 flex items-center justify-between border-b border-[var(--border-row)] pb-1.5">
-                        <span className="text-[12.5px] font-bold text-[var(--ink-primary)]">
-                          Chat • {session.hostName}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowChatPanel(false)}
-                          className="text-[11.5px] font-semibold text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                        >
-                          Tutup
-                        </button>
-                      </div>
-                      <div className="airy-scroll flex-1 space-y-2 overflow-y-auto pr-1 text-[12.5px]">
-                        {session.chatMessages.length === 0 ? (
-                          <p className="py-8 text-center text-[12px] text-[var(--ink-muted)]">Belum ada pesan.</p>
-                        ) : (
-                          session.chatMessages.map((m) => (
-                            <div
-                              key={m.id}
-                              className={`flex flex-col ${m.fromMe ? 'items-end' : 'items-start'}`}
-                            >
-                              <div
-                                className={`max-w-[85%] rounded-2xl px-3 py-1.5 ${
-                                  m.fromMe
-                                    ? 'bg-[var(--accent)] text-white'
-                                    : 'bg-[var(--bg-canvas)] text-[var(--ink-primary)]'
-                                }`}
-                              >
-                                {m.text}
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                      <form
-                        className="mt-2 flex gap-1.5"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (chatDraft.trim()) {
-                            api?.sendChat(chatDraft.trim());
-                            setChatDraft('');
-                          }
-                        }}
-                      >
-                        <input
-                          type="text"
-                          value={chatDraft}
-                          onChange={(e) => setChatDraft(e.target.value)}
-                          placeholder="Tulis pesan..."
-                          className="flex-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-1 text-[12px]"
-                        />
-                        <button type="submit" className="btn-capsule-primary px-3 py-1 text-[12px] font-semibold">
-                          Kirim
-                        </button>
-                      </form>
-                    </div>
-                  )}
                   <div
                     className="relative flex items-center justify-center"
                     style={{
@@ -2231,32 +2128,10 @@ export default function App() {
               </section>
 
               <section className="workspace-panel space-y-3 p-5">
-                <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'Quality & Smoothness' : 'Kualitas & Kelancaran'}</h3>
-                <div>
-                  <label htmlFor="smooth-profile" className="mb-1 block text-[12px] text-[var(--ink-muted)]">
-                    Satu pengaturan untuk kualitas gambar, kecepatan & kelancaran
-                  </label>
-                  <select
-                    id="smooth-profile"
-                    value={persisted.settings.networkProfile}
-                    onChange={(e) =>
-                      updateSetting({
-                        networkProfile: e.target.value as 'lan_smooth' | 'balanced' | 'cross_network',
-                        videoPreset:
-                          e.target.value === 'lan_smooth'
-                            ? 'default'
-                            : e.target.value === 'cross_network'
-                              ? 'data_saver'
-                              : 'balanced',
-                      })
-                    }
-                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13px]"
-                  >
-                    <option value="lan_smooth">Lancar — 60 FPS, Latensi Rendah (LAN)</option>
-                    <option value="balanced">Seimbang — 30 FPS, Stabil (720p)</option>
-                    <option value="cross_network">Hemat Data — 15 FPS, Ringan (540p)</option>
-                  </select>
-                </div>
+                <h3 className="text-[15px] font-semibold text-[var(--accent)]">4. {isEn ? 'Performance & Controls' : 'Performa & Kontrol'}</h3>
+                <p className="text-[12px] text-[var(--ink-muted)]">
+                  Mode video otomatis dikunci pada performa tertinggi & paling stabil (60 FPS+).
+                </p>
                 <label className="flex items-center gap-2.5 text-[13px] text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
