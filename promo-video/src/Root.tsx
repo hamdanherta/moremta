@@ -7,7 +7,7 @@ export const RemotionRoot: React.FC = () => {
     <Composition
       id="MoremtaIntro"
       component={MoremtaIntro}
-      durationInFrames={1320}
+      durationInFrames={1694}
       fps={30}
       width={1080}
       height={1920}
