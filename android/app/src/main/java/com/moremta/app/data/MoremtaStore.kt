@@ -75,6 +75,9 @@ data class AppSettings(
     // 6. Transfer File
     val autoAcceptTrustedFiles: Boolean = false,
     val downloadSubfolder: String = "Moremta",
+    // 7. Keamanan PIN ID & Onboarding (v3.7.0)
+    val idPinHash: String = "",
+    val onboardingCompleted: Boolean = false,
 )
 
 @Serializable
@@ -84,6 +87,7 @@ data class SavedDevice(
     val lastIp: String,
     val port: Int = ProtocolConstants.DEFAULT_PORT,
     val platform: String = "windows",
+    val avatar: String = "", // "" | "tpl:<id>" | "data:image/jpeg;base64,..."
     val lastConnectedAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -147,6 +151,7 @@ class MoremtaStore(private val storageDir: File) {
             lastIp = device.lastIp.ifBlank { existing?.lastIp.orEmpty() },
             port = device.port,
             platform = device.platform.ifBlank { existing?.platform ?: "windows" },
+            avatar = existing?.avatar?.takeIf { it.isNotBlank() } ?: device.avatar,
             lastConnectedAtMs = System.currentTimeMillis(),
         )
         val rest = current.savedDevices.filterNot { it.deviceId9 == cleanId }
@@ -162,6 +167,20 @@ class MoremtaStore(private val storageDir: File) {
             current.copy(
                 savedDevices = current.savedDevices.map {
                     if (it.deviceId9 == cleanId) it.copy(name = trimmed) else it
+                },
+            ),
+        )
+    }
+
+    fun updateSavedDeviceProfile(deviceId9: String, newName: String, avatar: String) {
+        val cleanId = CryptoUtils.normalizeDeviceId9(deviceId9)
+        val trimmed = newName.trim()
+        if (cleanId.isBlank() || trimmed.isBlank()) return
+        val current = _state.value
+        save(
+            current.copy(
+                savedDevices = current.savedDevices.map {
+                    if (it.deviceId9 == cleanId) it.copy(name = trimmed, avatar = avatar) else it
                 },
             ),
         )

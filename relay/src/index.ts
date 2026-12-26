@@ -20,6 +20,27 @@ export default {
       });
     }
 
+    if (url.pathname === '/status') {
+      const rawIds = (url.searchParams.get('ids') || '').split(',').map((s) => s.replace(/\D/g, '')).filter((s) => s.length === 9);
+      const uniqueIds = Array.from(new Set(rawIds)).slice(0, 30);
+      const result: Record<string, boolean> = {};
+      await Promise.all(
+        uniqueIds.map(async (id) => {
+          try {
+            const stub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(id));
+            const res = await stub.fetch('https://relay.internal/is-online');
+            const data = (await res.json()) as { online?: boolean };
+            result[id] = Boolean(data.online);
+          } catch {
+            result[id] = false;
+          }
+        }),
+      );
+      return new Response(JSON.stringify({ ok: true, status: result, ts: Date.now() }), {
+        headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' },
+      });
+    }
+
     if (url.pathname === '/ws/host' || url.pathname === '/ws/control') {
       const targetId = (url.searchParams.get('id') || url.searchParams.get('target') || '').replace(/\D/g, '');
       if (targetId.length !== 9) {
@@ -36,6 +57,12 @@ export default {
 export class RelayRoom extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/is-online') {
+      const online = this.ctx.getWebSockets('host').length > 0;
+      return new Response(JSON.stringify({ online }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
     const upgradeHeader = request.headers.get('Upgrade');
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });

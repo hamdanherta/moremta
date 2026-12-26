@@ -16,6 +16,7 @@ object ProtocolConstants {
     const val ACCEPT_TIMEOUT_SECONDS = 60
     const val MAX_CLIPBOARD_BYTES = 262_144
     const val FILE_CHUNK_SIZE = 65_536
+    const val RELAY_BASE_URL = "https://moremta-relay.hamdanerbic.workers.dev"
 }
 
 object ErrorCodes {

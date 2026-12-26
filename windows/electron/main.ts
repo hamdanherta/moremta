@@ -12,7 +12,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '3.5.0';
+const APP_VERSION = '3.7.0';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -500,6 +500,71 @@ function registerIpc() {
     const uri = `moremta://connect?${params.toString()}`;
     const dataUrl = await QRCode.toDataURL(uri, { width: 280, margin: 2 });
     return { uri, dataUrl };
+  });
+
+  ipcMain.handle('moremta:update-saved-device-profile', (_e, payload: { deviceId9: string; newName: string; avatar: string }) => {
+    return store.updateSavedDeviceProfile(payload.deviceId9, payload.newName, payload.avatar || '');
+  });
+
+  ipcMain.handle('moremta:check-online-status', async (_e, ids: string[]) => {
+    const cleanIds = Array.from(new Set((ids || []).map((id) => String(id).replace(/\D/g, '')).filter((id) => id.length === 9)));
+    if (cleanIds.length === 0) return { status: {} };
+    try {
+      const url = `${DEFAULT_RELAY_URL.replace(/\/+$/, '')}/status?ids=${cleanIds.join(',')}`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) return { status: {} };
+      const data = (await res.json()) as { status?: Record<string, boolean> };
+      return { status: data.status || {} };
+    } catch {
+      return { status: {} };
+    }
+  });
+
+  ipcMain.handle('moremta:verify-os-auth', async () => {
+    const ps = `
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+  Function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+  }
+  [Windows.Security.Credentials.UI.UserConsentVerifier, Windows.Security.Credentials.UI, ContentType=WindowsRuntime] | Out-Null
+  $res = Await ([Windows.Security.Credentials.UI.UserConsentVerifier]::RequestVerificationAsync('Verifikasi Pemilik Moremta untuk mengubah PIN ID')) ([Windows.Security.Credentials.UI.UserConsentVerificationResult])
+  if ($res -eq [Windows.Security.Credentials.UI.UserConsentVerificationResult]::Verified) {
+    Write-Output 'VERIFIED'
+  } else {
+    Write-Output "FAILED:$res"
+  }
+} catch {
+  Write-Output "ERR:$($_.Exception.Message)"
+}
+`;
+    return new Promise((resolve) => {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 60000 }, (err, stdout) => {
+        if (err) {
+          resolve({ ok: false, error: err.message });
+          return;
+        }
+        const out = String(stdout || '').trim();
+        if (out.includes('VERIFIED')) {
+          resolve({ ok: true });
+        } else {
+          resolve({ ok: false, error: out || 'Verifikasi Windows Hello dibatalkan.' });
+        }
+      });
+    });
+  });
+
+  ipcMain.handle('moremta:open-external', async (_e, url: string) => {
+    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+      await shell.openExternal(url);
+      return { ok: true };
+    }
+    return { ok: false };
   });
 }
 

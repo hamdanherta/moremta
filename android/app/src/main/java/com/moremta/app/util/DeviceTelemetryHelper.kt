@@ -16,9 +16,62 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.moremta.app.protocol.LocationUpdatePayload
+import com.moremta.app.protocol.ProtocolConstants
 import com.moremta.app.security.MoremtaDeviceAdminReceiver
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
 object DeviceTelemetryHelper {
+
+    fun fetchOnlineStatus(ids: List<String>): Map<String, Boolean> {
+        val cleanIds = ids.map { it.filter(Char::isDigit) }.filter { it.length == 9 }.distinct()
+        if (cleanIds.isEmpty()) return emptyMap()
+        return runCatching {
+            val url = URL("${ProtocolConstants.RELAY_BASE_URL.trimEnd('/')}/status?ids=${cleanIds.joinToString(",")}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            if (conn.responseCode !in 200..299) return emptyMap()
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val statusObj = json.optJSONObject("status") ?: return emptyMap()
+            buildMap {
+                for (id in cleanIds) {
+                    put(id, statusObj.optBoolean(id, false))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun fetchIpLocationFallback(onResult: (LocationUpdatePayload?) -> Unit) {
+        Thread {
+            val payload = runCatching {
+                val conn = (URL("https://ipwho.is/").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 4_000
+                    readTimeout = 4_000
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                if (!json.optBoolean("success", false)) return@runCatching null
+                val lat = json.optDouble("latitude", Double.NaN)
+                val lng = json.optDouble("longitude", Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) return@runCatching null
+                LocationUpdatePayload(
+                    lat = lat,
+                    lng = lng,
+                    accuracyM = 2500f,
+                    provider = "ip_network",
+                    timestampMs = System.currentTimeMillis(),
+                )
+            }.getOrNull()
+            onResult(payload)
+        }.start()
+    }
 
     fun getBatteryStatus(context: Context): Pair<Int, Boolean> {
         return runCatching {
@@ -54,12 +107,12 @@ object DeviceTelemetryHelper {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!fine && !coarse) {
-            onResult(null)
+            fetchIpLocationFallback(onResult)
             return
         }
         val lm = context.getSystemService(LocationManager::class.java)
         if (lm == null) {
-            onResult(null)
+            fetchIpLocationFallback(onResult)
             return
         }
 
@@ -71,12 +124,15 @@ object DeviceTelemetryHelper {
             if (lm.allProviders.contains(LocationManager.NETWORK_PROVIDER)) add(LocationManager.NETWORK_PROVIDER)
         }
 
+        val deliveredAny = AtomicBoolean(false)
+
         // Kirim lokasi terakhir terbaik dulu secara instan sambil meminta fix GPS terbaru!
         val bestLast: Location? = providers
             .mapNotNull { p -> runCatching { lm.getLastKnownLocation(p) }.getOrNull() }
             .maxByOrNull { it.time }
 
         if (bestLast != null) {
+            deliveredAny.set(true)
             onResult(
                 LocationUpdatePayload(
                     lat = bestLast.latitude,
@@ -88,15 +144,30 @@ object DeviceTelemetryHelper {
             )
         }
 
+        val mainHandler = Handler(Looper.getMainLooper())
+        // Jika belum ada fix GPS dalam 3.5 detik (mis. di dalam ruangan / background), langsung kirim estimasi jaringan agar peta langsung tampil!
+        val fallbackRunnable = Runnable {
+            if (!deliveredAny.get()) {
+                fetchIpLocationFallback { ipLoc ->
+                    if (ipLoc != null && deliveredAny.compareAndSet(false, true)) {
+                        onResult(ipLoc)
+                    }
+                }
+            }
+        }
+        mainHandler.postDelayed(fallbackRunnable, 3_500L)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val chosenProvider = providers.firstOrNull { p -> runCatching { lm.isProviderEnabled(p) }.getOrDefault(false) }
                 ?: providers.firstOrNull()
             if (chosenProvider != null) {
                 val signal = CancellationSignal()
-                Handler(Looper.getMainLooper()).postDelayed({ runCatching { signal.cancel() } }, 10_000L)
+                mainHandler.postDelayed({ runCatching { signal.cancel() } }, 10_000L)
                 runCatching {
                     lm.getCurrentLocation(chosenProvider, signal, context.mainExecutor) { loc ->
                         if (loc != null) {
+                            deliveredAny.set(true)
+                            mainHandler.removeCallbacks(fallbackRunnable)
                             onResult(
                                 LocationUpdatePayload(
                                     lat = loc.latitude,
@@ -106,19 +177,19 @@ object DeviceTelemetryHelper {
                                     timestampMs = loc.time,
                                 ),
                             )
-                        } else if (bestLast == null) {
-                            onResult(null)
+                        } else if (!deliveredAny.get()) {
+                            fetchIpLocationFallback(onResult)
                         }
                     }
                 }.onFailure {
-                    if (bestLast == null) onResult(null)
+                    if (!deliveredAny.get()) fetchIpLocationFallback(onResult)
                 }
                 return
             }
         }
 
         if (bestLast == null) {
-            onResult(null)
+            fetchIpLocationFallback(onResult)
         }
     }
 }

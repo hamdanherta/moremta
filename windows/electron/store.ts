@@ -68,6 +68,8 @@ export interface WindowsAppSettings {
   // 6. Transfer File
   downloadDir: string;
   autoAcceptFilesFromTrusted: boolean;
+  // 7. Keamanan PIN ID 8 Angka (v3.7.0)
+  idPinHash: string;
 }
 
 export interface HostPasswordRecord {
@@ -82,6 +84,7 @@ export interface SavedDeviceRecord {
   lastIp: string;
   port: number;
   platform: string;
+  avatar?: string;
   lastConnectedAtMs: number;
 }
 
@@ -141,6 +144,7 @@ export class WindowsStore {
         signalingServerUrl: '',
         downloadDir: downloads || path.join(userDataDir, 'downloads'),
         autoAcceptFilesFromTrusted: false,
+        idPinHash: '',
       },
       hostPassword: null,
       savedDevices: [],
@@ -197,6 +201,7 @@ export class WindowsStore {
       lastIp: rec.lastIp || existing?.lastIp || '',
       port: rec.port || existing?.port || 47800,
       platform: rec.platform || existing?.platform || 'android',
+      avatar: existing?.avatar || rec.avatar || '',
       lastConnectedAtMs: rec.lastConnectedAtMs || Date.now(),
     };
     const rest = this.state.savedDevices.filter((d) => d.deviceId9 !== cleanId);
@@ -213,6 +218,20 @@ export class WindowsStore {
       ...this.state,
       savedDevices: this.state.savedDevices.map((d) =>
         d.deviceId9 === cleanId ? { ...d, name: trimmed } : d,
+      ),
+    };
+    this.saveState(next);
+    return next;
+  }
+
+  updateSavedDeviceProfile(deviceId9: string, newName: string, avatar: string): PersistedWindowsState {
+    const cleanId = deviceId9.replace(/\D/g, '');
+    const trimmed = newName.trim();
+    if (!trimmed) return this.state;
+    const next = {
+      ...this.state,
+      savedDevices: this.state.savedDevices.map((d) =>
+        d.deviceId9 === cleanId ? { ...d, name: trimmed, avatar } : d,
       ),
     };
     this.saveState(next);

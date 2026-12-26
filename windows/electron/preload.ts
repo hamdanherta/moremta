@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '3.5.0',
+  appVersion: '3.7.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -24,6 +24,11 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
   revokeHost: (hostUuid: string) => ipcRenderer.invoke('moremta:revoke-host', hostUuid),
   renameSavedDevice: (deviceId9: string, newName: string) =>
     ipcRenderer.invoke('moremta:rename-saved-device', { deviceId9, newName }),
+  updateSavedDeviceProfile: (deviceId9: string, newName: string, avatar: string) =>
+    ipcRenderer.invoke('moremta:update-saved-device-profile', { deviceId9, newName, avatar }),
+  checkOnlineStatus: (ids: string[]) => ipcRenderer.invoke('moremta:check-online-status', ids),
+  verifyOsAuth: () => ipcRenderer.invoke('moremta:verify-os-auth'),
+  openExternal: (url: string) => ipcRenderer.invoke('moremta:open-external', url),
   deleteSavedDevice: (deviceId9: string) => ipcRenderer.invoke('moremta:delete-saved-device', deviceId9),
   clearHistory: () => ipcRenderer.invoke('moremta:clear-history'),
   scanLan: () => ipcRenderer.invoke('moremta:scan-lan'),

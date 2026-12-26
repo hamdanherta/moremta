@@ -196,6 +196,15 @@ import com.moremta.app.util.AndroidUpdateInfo
 import com.moremta.app.util.DeviceTelemetryHelper
 import com.moremta.app.util.GitHubUpdater
 import com.moremta.app.util.NetworkUtils
+import com.moremta.app.ui.ChangeIdPinDialog
+import com.moremta.app.ui.CreateIdPinDialog
+import com.moremta.app.ui.DeviceAvatarView
+import com.moremta.app.ui.EditDeviceProfileDialog
+import com.moremta.app.ui.MandatoryTipsModal
+import com.moremta.app.ui.MoremtaOnboardingScreen
+import com.moremta.app.ui.MoremtaSplashScreen
+import com.moremta.app.ui.UnlockIdPinDialog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import java.io.File
@@ -345,6 +354,72 @@ private fun MoremtaMainApp(
     val isRemoteFullscreen = selectedTab == 1 && controllerState.status == ControllerConnStatus.CONNECTED
     var showQrDialog by remember { mutableStateOf(false) }
     var certFingerprint by remember { mutableStateOf("") }
+    var showSplash by remember { mutableStateOf(true) }
+    var showTipsAfterOnboarding by remember { mutableStateOf(false) }
+    var idUnlocked by remember { mutableStateOf(false) }
+    var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var onlineMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+
+    val requireIdPin: (() -> Unit) -> Unit = { action ->
+        if (idUnlocked || appState.settings.idPinHash.isBlank()) {
+            action()
+        } else {
+            pendingPinAction = action
+        }
+    }
+
+    LaunchedEffect(appState.savedDevices) {
+        val ids = appState.savedDevices.map { it.deviceId9 }
+        if (ids.isEmpty()) {
+            onlineMap = emptyMap()
+            return@LaunchedEffect
+        }
+        while (true) {
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                DeviceTelemetryHelper.fetchOnlineStatus(ids)
+            }
+            if (res.isNotEmpty()) onlineMap = res
+            delay(15_000L)
+        }
+    }
+
+    if (showSplash) {
+        MoremtaSplashScreen(onFinished = { showSplash = false })
+        return
+    }
+
+    if (!appState.settings.onboardingCompleted) {
+        MoremtaOnboardingScreen(
+            onComplete = {
+                store.updateSettings { it.copy(onboardingCompleted = true) }
+                showTipsAfterOnboarding = true
+            },
+        )
+        return
+    }
+
+    if (showTipsAfterOnboarding) {
+        MandatoryTipsModal(onDismiss = { showTipsAfterOnboarding = false })
+    } else if (appState.settings.idPinHash.isBlank()) {
+        CreateIdPinDialog(
+            onPinCreated = { hash ->
+                store.updateSettings { it.copy(idPinHash = hash) }
+                Toast.makeText(context, "PIN ID 8 angka berhasil disimpan", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    pendingPinAction?.let { pending ->
+        UnlockIdPinDialog(
+            pinHash = appState.settings.idPinHash,
+            onUnlocked = {
+                idUnlocked = true
+                pendingPinAction = null
+                pending()
+            },
+            onDismiss = { pendingPinAction = null },
+        )
+    }
 
     LaunchedEffect(Unit) {
         val fp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -578,13 +653,22 @@ private fun MoremtaMainApp(
                         appState = appState,
                         hostState = hostState,
                         discoveredDevices = discoveredDevices,
+                        onlineMap = onlineMap,
+                        idUnlocked = idUnlocked,
                         cameraGranted = cameraGranted,
                         micGranted = micGranted,
                         isEn = isEn,
                         isDarkTheme = isDarkTheme,
                         onToggleDayNight = onToggleDayNight,
-                        onCopyId = { copyText(context, appState.deviceId9, "ID Moremta") },
-                        onShowQr = { showQrDialog = true },
+                        onToggleIdVisibility = {
+                            if (idUnlocked) {
+                                idUnlocked = false
+                            } else {
+                                requireIdPin { idUnlocked = true }
+                            }
+                        },
+                        onCopyId = { requireIdPin { copyText(context, appState.deviceId9, "ID Moremta") } },
+                        onShowQr = { requireIdPin { showQrDialog = true } },
                         onRequestCameraMic = requestCameraMicPerms,
                         onStopHost = {
                             HostSessionManager.detachMediaProjectionOnly()
@@ -637,20 +721,21 @@ private fun MoremtaMainApp(
                                 }
                             }
                         },
-                        onRenameSavedDevice = { id, newName -> store.renameSavedDevice(id, newName) },
+                        onUpdateSavedDeviceProfile = { id, newName, newAvatar -> store.updateSavedDeviceProfile(id, newName, newAvatar) },
                         onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
                     )
 
                     1 -> ControllerMonochromeScreen(
                         myDeviceId9 = appState.deviceId9,
                         savedDevices = appState.savedDevices,
+                        onlineMap = onlineMap,
                         showStatsOverlaySetting = appState.settings.showPerformanceMetrics,
                         controllerState = controllerState,
                         discoveredDevices = discoveredDevices,
                         isEn = isEn,
                         isDarkTheme = isDarkTheme,
                         onToggleDayNight = onToggleDayNight,
-                        onRenameSavedDevice = { id, newName -> store.renameSavedDevice(id, newName) },
+                        onUpdateSavedDeviceProfile = { id, newName, newAvatar -> store.updateSavedDeviceProfile(id, newName, newAvatar) },
                         onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
                         onConnect = { ip, port, method, targetId, qrFp ->
                             if (method == "relay" && !targetId.isNullOrBlank()) {
@@ -779,11 +864,14 @@ private fun HostMonochromeScreen(
     appState: PersistedAppState,
     hostState: HostRuntimeUiState,
     discoveredDevices: List<DiscoveredDevice>,
+    onlineMap: Map<String, Boolean>,
+    idUnlocked: Boolean,
     cameraGranted: Boolean,
     micGranted: Boolean,
     isEn: Boolean,
     isDarkTheme: Boolean,
     onToggleDayNight: () -> Unit,
+    onToggleIdVisibility: () -> Unit,
     onCopyId: () -> Unit,
     onShowQr: () -> Unit,
     onRequestCameraMic: () -> Unit,
@@ -792,40 +880,19 @@ private fun HostMonochromeScreen(
     onPickFileToSend: () -> Unit,
     onQuickConnectDevice: (SavedDevice) -> Unit,
     onConnectById: (String) -> Unit,
-    onRenameSavedDevice: (String, String) -> Unit,
+    onUpdateSavedDeviceProfile: (String, String, String) -> Unit,
     onDeleteSavedDevice: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     var dashIdField by remember { mutableStateOf(TextFieldValue("")) }
-    var renameTarget by remember { mutableStateOf<SavedDevice?>(null) }
-    var renameDraft by remember { mutableStateOf("") }
+    var editProfileTarget by remember { mutableStateOf<SavedDevice?>(null) }
 
-    renameTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(22.dp),
-            title = { Text(if (isEn) "Rename Device" else "Ganti Nama Perangkat", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(
-                    shape = RoundedCornerShape(999.dp),
-                    onClick = {
-                        if (renameDraft.isNotBlank()) onRenameSavedDevice(target.deviceId9, renameDraft)
-                        renameTarget = null
-                    },
-                ) { Text(if (isEn) "Save" else "Simpan") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) { Text(if (isEn) "Cancel" else "Batal") }
-            },
+    editProfileTarget?.let { target ->
+        EditDeviceProfileDialog(
+            target = target,
+            isEn = isEn,
+            onSave = { newName, newAvatar -> onUpdateSavedDeviceProfile(target.deviceId9, newName, newAvatar) },
+            onDismiss = { editProfileTarget = null },
         )
     }
     Column(
@@ -898,11 +965,11 @@ private fun HostMonochromeScreen(
             }
         }
 
-        // Full-Width Hero ID LAN Card (Status Siaga dihapus sesuai permintaan)
+        // Full-Width Hero ID LAN Card (Dilindungi PIN ID 8 Angka)
         TactileCard(
             modifier = Modifier.fillMaxWidth(),
             containerColor = MaterialTheme.colorScheme.primary,
-            onClick = onCopyId,
+            onClick = { if (idUnlocked) onCopyId() else onToggleIdVisibility() },
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -916,12 +983,24 @@ private fun HostMonochromeScreen(
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f),
                     )
-                    Icon(
-                        Icons.Default.ContentCopy,
-                        contentDescription = "Salin ID",
-                        tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onToggleIdVisibility, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                if (idUnlocked) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (idUnlocked) "Sembunyikan ID" else "Lihat ID",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        IconButton(onClick = onCopyId, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Default.ContentCopy,
+                                contentDescription = "Salin ID",
+                                tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -929,7 +1008,7 @@ private fun HostMonochromeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = CryptoUtils.formatDeviceId9(appState.deviceId9),
+                        text = if (idUnlocked) CryptoUtils.formatDeviceId9(appState.deviceId9) else "••• ••• •••",
                         fontSize = 26.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
@@ -942,7 +1021,7 @@ private fun HostMonochromeScreen(
                         color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f),
                     ) {
                         Text(
-                            text = if (isEn) "Tap to copy" else "Ketuk salin",
+                            text = if (idUnlocked) (if (isEn) "Tap to copy" else "Ketuk salin") else (if (isEn) "PIN Locked" else "Terkunci PIN"),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onPrimary,
@@ -1111,14 +1190,13 @@ private fun HostMonochromeScreen(
             }
         } else {
             appState.savedDevices.forEach { dev ->
+                val isOnline = onlineMap[dev.deviceId9] == true || discoveredDevices.any { it.id == dev.deviceId9 }
                 SavedDeviceCardItem(
                     dev = dev,
+                    isOnline = isOnline,
                     isEn = isEn,
                     onConnect = { onQuickConnectDevice(dev) },
-                    onRename = {
-                        renameTarget = dev
-                        renameDraft = dev.name
-                    },
+                    onRename = { editProfileTarget = dev },
                     onDelete = { onDeleteSavedDevice(dev.deviceId9) },
                 )
             }
@@ -1149,13 +1227,14 @@ private fun SquircleIcon(icon: ImageVector) {
 private fun ControllerMonochromeScreen(
     myDeviceId9: String,
     savedDevices: List<SavedDevice>,
+    onlineMap: Map<String, Boolean>,
     showStatsOverlaySetting: Boolean,
     controllerState: ControllerSessionState,
     discoveredDevices: List<DiscoveredDevice>,
     isEn: Boolean,
     isDarkTheme: Boolean,
     onToggleDayNight: () -> Unit,
-    onRenameSavedDevice: (String, String) -> Unit,
+    onUpdateSavedDeviceProfile: (String, String, String) -> Unit,
     onDeleteSavedDevice: (String) -> Unit,
     onConnect: (ip: String, port: Int, method: String, targetId: String?, qrFp: String?) -> Unit,
     onSubmitAuth: (mode: String, password: String?, remember: Boolean) -> Unit,
@@ -1383,8 +1462,10 @@ private fun ControllerMonochromeScreen(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (loc != null) {
+                            val osmEmbedUrl = "https://www.openstreetmap.org/export/embed.html?bbox=${loc.lng - 0.004}%2C${loc.lat - 0.003}%2C${loc.lng + 0.004}%2C${loc.lat + 0.003}&layer=mapnik&marker=${loc.lat}%2C${loc.lng}"
+                            val osmHtml = "<!doctype html><html><body style='margin:0;padding:0;overflow:hidden;'><iframe width='100%' height='100%' frameborder='0' style='border:0;width:100vw;height:100vh;' src='$osmEmbedUrl'></iframe></body></html>"
                             Text(
-                                text = "${"%.6f".format(loc.lat)}, ${"%.6f".format(loc.lng)} (±${loc.accuracyM.toInt()}m)",
+                                text = "${"%.6f".format(loc.lat)}, ${"%.6f".format(loc.lng)} (±${loc.accuracyM.toInt()}m • ${loc.provider})",
                                 fontSize = 11.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1397,15 +1478,30 @@ private fun ControllerMonochromeScreen(
                                 factory = { webCtx ->
                                     WebView(webCtx).apply {
                                         settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
                                         webViewClient = WebViewClient()
-                                        loadUrl("https://maps.google.com/maps?q=${loc.lat},${loc.lng}&z=17&output=embed")
+                                        tag = osmEmbedUrl
+                                        loadDataWithBaseURL("https://www.openstreetmap.org", osmHtml, "text/html", "UTF-8", null)
                                     }
                                 },
                                 update = { wv ->
-                                    val targetUrl = "https://maps.google.com/maps?q=${loc.lat},${loc.lng}&z=17&output=embed"
-                                    if (wv.url != targetUrl) wv.loadUrl(targetUrl)
+                                    if (wv.tag != osmEmbedUrl) {
+                                        wv.tag = osmEmbedUrl
+                                        wv.loadDataWithBaseURL("https://www.openstreetmap.org", osmHtml, "text/html", "UTF-8", null)
+                                    }
                                 },
                             )
+                            OutlinedButton(
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    runCatching {
+                                        ctx.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=${loc.lat},${loc.lng}")),
+                                        )
+                                    }
+                                },
+                            ) { Text("Buka di Google Maps") }
                         } else {
                             Text(
                                 text = "Mengambil koordinat lokasi dari ${controllerState.hostName}...",
@@ -1929,36 +2025,15 @@ private fun ControllerMonochromeScreen(
             }
         }
 
-        // Perangkat Tersimpan (bukan deteksi otomatis — bisa ganti nama & hapus!)
-        var ctrlRenameTarget by remember { mutableStateOf<SavedDevice?>(null) }
-        var ctrlRenameDraft by remember { mutableStateOf("") }
+        // Perangkat Tersimpan (bisa ganti nama, foto profil 1:1 & hapus!)
+        var ctrlEditTarget by remember { mutableStateOf<SavedDevice?>(null) }
 
-        ctrlRenameTarget?.let { target ->
-            AlertDialog(
-                onDismissRequest = { ctrlRenameTarget = null },
-                containerColor = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(22.dp),
-                title = { Text(if (isEn) "Rename Device" else "Ganti Nama Perangkat", fontWeight = FontWeight.Bold) },
-                text = {
-                    OutlinedTextField(
-                        value = ctrlRenameDraft,
-                        onValueChange = { ctrlRenameDraft = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        shape = RoundedCornerShape(999.dp),
-                        onClick = {
-                            if (ctrlRenameDraft.isNotBlank()) onRenameSavedDevice(target.deviceId9, ctrlRenameDraft)
-                            ctrlRenameTarget = null
-                        },
-                    ) { Text(if (isEn) "Save" else "Simpan") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { ctrlRenameTarget = null }) { Text(if (isEn) "Cancel" else "Batal") }
-                },
+        ctrlEditTarget?.let { target ->
+            EditDeviceProfileDialog(
+                target = target,
+                isEn = isEn,
+                onSave = { newName, newAvatar -> onUpdateSavedDeviceProfile(target.deviceId9, newName, newAvatar) },
+                onDismiss = { ctrlEditTarget = null },
             )
         }
 
@@ -1979,8 +2054,10 @@ private fun ControllerMonochromeScreen(
         } else {
             savedDevices.forEach { dev ->
                 val live = discoveredDevices.firstOrNull { it.id == dev.deviceId9 }
+                val isOnline = onlineMap[dev.deviceId9] == true || live != null
                 SavedDeviceCardItem(
                     dev = dev,
+                    isOnline = isOnline,
                     isEn = isEn,
                     onConnect = {
                         if (live != null) {
@@ -1991,10 +2068,7 @@ private fun ControllerMonochromeScreen(
                             onConnect("relay", 443, "relay", dev.deviceId9, null)
                         }
                     },
-                    onRename = {
-                        ctrlRenameTarget = dev
-                        ctrlRenameDraft = dev.name
-                    },
+                    onRename = { ctrlEditTarget = dev },
                     onDelete = { onDeleteSavedDevice(dev.deviceId9) },
                 )
             }
@@ -2163,6 +2237,18 @@ private fun SettingsMonochromeScreen(
     var folderDraft by remember(s.downloadSubfolder) { mutableStateOf(s.downloadSubfolder) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
+    var showChangePinDialog by remember { mutableStateOf(false) }
+
+    if (showChangePinDialog && s.idPinHash.isNotBlank()) {
+        ChangeIdPinDialog(
+            currentPinHash = s.idPinHash,
+            onPinChanged = { newHash ->
+                onUpdateSettings { it.copy(idPinHash = newHash) }
+                Toast.makeText(context, "PIN ID 8 angka berhasil diperbarui", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showChangePinDialog = false },
+        )
+    }
 
     val overlayGranted = Settings.canDrawOverlays(context)
     val pm = context.getSystemService(PowerManager::class.java)
@@ -2204,10 +2290,24 @@ private fun SettingsMonochromeScreen(
             ) {
                 Column {
                     Text(if (isEn) "9-Digit Device ID" else "ID 9 Digit Perangkat", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                    Text(CryptoUtils.formatDeviceId9(appState.deviceId9), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("••• ••• ••• (Terkunci PIN)", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = onRegenerateId) {
                     Text(if (isEn) "Change ID" else "Ganti ID")
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("PIN Keamanan ID (8 Angka)", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text("Wajib aktif & tidak dapat dihapus. Ubah via PIN lama atau sidik jari.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = { showChangePinDialog = true }) {
+                    Text("Ubah PIN")
                 }
             }
         }
@@ -2363,11 +2463,23 @@ private fun SettingsMonochromeScreen(
 
         // 5. Wizard Izin & Diagnosa
         val locationGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val bgLocationGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+        } else {
+            locationGranted
+        }
         val deviceAdminActive = DeviceTelemetryHelper.isDeviceAdminActive(context)
         SettingsGroupCard(if (isEn) "5. Permissions & Diagnostics" else "5. Wizard Izin & Diagnosa") {
             PermissionRow(if (isEn) "Camera Permission" else "Izin Kamera (Depan & Belakang)", cameraGranted, onRequestCameraMic)
             PermissionRow(if (isEn) "Microphone Permission" else "Izin Mikrofon", micGranted, onRequestCameraMic)
             PermissionRow(if (isEn) "GPS Location Permission" else "Izin Lokasi GPS Akurat", locationGranted, onRequestCameraMic)
+            PermissionRow("Lokasi Latar Belakang (Sepanjang Waktu)", bgLocationGranted) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+                    )
+                }
+            }
             PermissionRow(if (isEn) "Remote Lock (Device Admin)" else "Admin Perangkat (Kunci Jarak Jauh)", deviceAdminActive) {
                 val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
                     putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, MoremtaDeviceAdminReceiver.componentName(context))
@@ -2401,7 +2513,11 @@ private fun SettingsMonochromeScreen(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Text("Moremta v${BuildConfig.VERSION_NAME} • IP $localIp:${s.tcpPort}", fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            Text("Info Aplikasi", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text("Moremta v${BuildConfig.VERSION_NAME}", fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            Text("Dikembangkan oleh Herta Devlabs", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Pengembang: Hamdani", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("IP Lokal: $localIp:${s.tcpPort}", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("TLS SHA-256: ${certFp.take(28)}...", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(shape = RoundedCornerShape(999.dp), onClick = onExportSafeLogs, modifier = Modifier.fillMaxWidth()) {
                 Text(if (isEn) "Copy Safe Diagnostic Logs" else "Salin Log Diagnosa Aman")
@@ -2494,6 +2610,7 @@ private fun PermissionRow(label: String, granted: Boolean, onOpen: () -> Unit) {
 @Composable
 private fun SavedDeviceCardItem(
     dev: SavedDevice,
+    isOnline: Boolean,
     isEn: Boolean,
     onConnect: () -> Unit,
     onRename: () -> Unit,
@@ -2508,16 +2625,45 @@ private fun SavedDeviceCardItem(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SquircleIcon(Icons.Default.PhoneAndroid)
+                DeviceAvatarView(avatar = dev.avatar, platform = dev.platform, sizeDp = 44)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = dev.name,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = dev.name,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isOnline) Color(0xFF059669).copy(alpha = 0.16f) else Color(0xFFDC2626).copy(alpha = 0.16f),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isOnline) Color(0xFF10B981) else Color(0xFFEF4444)),
+                                )
+                                Text(
+                                    text = if (isOnline) "Online" else "Offline",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isOnline) Color(0xFF10B981) else Color(0xFFEF4444),
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = "ID ${CryptoUtils.formatDeviceId9(dev.deviceId9)}",
                         fontSize = 12.5.sp,

@@ -3,12 +3,17 @@ import {
   Activity,
   Battery,
   BatteryCharging,
+  Briefcase,
   Camera,
   Clipboard,
+  Eye,
   EyeOff,
+  Fingerprint,
   Flashlight,
   FolderOpen,
   History,
+  Home,
+  Image as ImageIcon,
   Keyboard,
   Lock,
   MapPin,
@@ -28,7 +33,9 @@ import {
   Search,
   Send,
   Settings,
+  Shield,
   Smartphone,
+  Star,
   Sun,
   Trash2,
   Upload,
@@ -153,6 +160,7 @@ interface AppSettings {
   signalingServerUrl?: string;
   downloadDir: string;
   autoAcceptFilesFromTrusted: boolean;
+  idPinHash?: string;
 }
 
 interface HostServerStatus {
@@ -198,6 +206,7 @@ interface PersistedState {
     lastIp: string;
     port: number;
     platform: string;
+    avatar?: string;
     lastConnectedAtMs: number;
   }>;
   trustedHosts: Array<{
@@ -248,6 +257,10 @@ interface MoremtaDesktopApi {
   downloadUpdate: (url: string, fileName: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   revokeHost: (hostUuid: string) => Promise<PersistedState>;
   renameSavedDevice: (deviceId9: string, newName: string) => Promise<PersistedState>;
+  updateSavedDeviceProfile: (deviceId9: string, newName: string, avatar: string) => Promise<PersistedState>;
+  checkOnlineStatus: (ids: string[]) => Promise<{ status: Record<string, boolean> }>;
+  verifyOsAuth: () => Promise<{ ok: boolean; error?: string }>;
+  openExternal: (url: string) => Promise<{ ok: boolean }>;
   deleteSavedDevice: (deviceId9: string) => Promise<PersistedState>;
   clearHistory: () => Promise<PersistedState>;
   scanLan: () => Promise<boolean>;
@@ -327,6 +340,75 @@ function formatBytes(bytes: number): string {
   return `${(kb / 1024).toFixed(2)} MB`;
 }
 
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const hashBuf = await window.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+const AVATAR_TEMPLATES = [
+  { id: 'tpl:blue_phone', bg: '#2563EB', label: 'HP Biru', icon: Smartphone },
+  { id: 'tpl:emerald_laptop', bg: '#059669', label: 'Laptop Hijau', icon: Monitor },
+  { id: 'tpl:violet_shield', bg: '#7C3AED', label: 'Keamanan', icon: Shield },
+  { id: 'tpl:amber_star', bg: '#D97706', label: 'Favorit', icon: Star },
+  { id: 'tpl:rose_home', bg: '#E11D48', label: 'Rumah', icon: Home },
+  { id: 'tpl:cyan_work', bg: '#0891B2', label: 'Kerja', icon: Briefcase },
+  { id: 'tpl:indigo_camera', bg: '#4F46E5', label: 'Kamera', icon: Camera },
+  { id: 'tpl:slate_device', bg: '#475569', label: 'Perangkat', icon: MonitorSmartphone },
+];
+
+function cropImageFileToSquareBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const side = Math.min(img.width, img.height);
+        const sx = (img.width - side) / 2;
+        const sy = (img.height - side) / 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = 128;
+        canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Canvas error'));
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, 128, 128);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = reject;
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function DeviceAvatarBadge({ avatar, name, size = 'md' }: { avatar?: string; name: string; size?: 'sm' | 'md' | 'lg' }) {
+  const sizeClass = size === 'sm' ? 'h-6 w-6 rounded-lg text-[11px]' : size === 'lg' ? 'h-14 w-14 rounded-2xl text-[18px]' : 'h-8 w-8 rounded-xl text-[12px]';
+  const iconClass = size === 'sm' ? 'h-3.5 w-3.5' : size === 'lg' ? 'h-7 w-7' : 'h-4 w-4';
+  if (avatar && avatar.startsWith('data:image')) {
+    return <img src={avatar} alt={name} className={`${sizeClass} shrink-0 object-cover`} />;
+  }
+  const tpl = AVATAR_TEMPLATES.find((t) => t.id === avatar);
+  if (tpl) {
+    const IconComp = tpl.icon;
+    return (
+      <span
+        className={`${sizeClass} flex shrink-0 items-center justify-center text-white`}
+        style={{ backgroundColor: tpl.bg }}
+      >
+        <IconComp className={iconClass} aria-hidden="true" />
+      </span>
+    );
+  }
+  return (
+    <span className={`${sizeClass} flex shrink-0 items-center justify-center bg-[var(--accent-soft)] font-bold text-[var(--accent)]`}>
+      {(name || 'M').slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
 export default function App() {
   const api = window.moremtaDesktop;
 
@@ -346,7 +428,21 @@ export default function App() {
   const [tailscaleIp, setTailscaleIp] = useState<string | null>(null);
   const [availableCameras, setAvailableCameras] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [availableMics, setAvailableMics] = useState<Array<{ deviceId: string; label: string }>>([]);
-  const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ deviceId9: string; name: string; avatar: string } | null>(null);
+  const [onlineMap, setOnlineMap] = useState<Record<string, boolean>>({});
+  const [idUnlocked, setIdUnlocked] = useState(false);
+  const [pendingPinAction, setPendingPinAction] = useState<(() => void) | null>(null);
+  const [unlockPinInput, setUnlockPinInput] = useState('');
+  const [unlockPinError, setUnlockPinError] = useState<string | null>(null);
+  const [createPin1, setCreatePin1] = useState('');
+  const [createPin2, setCreatePin2] = useState('');
+  const [createPinError, setCreatePinError] = useState<string | null>(null);
+  const [showChangePinModal, setShowChangePinModal] = useState(false);
+  const [changePinVerified, setChangePinVerified] = useState(false);
+  const [oldPinInput, setOldPinInput] = useState('');
+  const [newPin1, setNewPin1] = useState('');
+  const [newPin2, setNewPin2] = useState('');
+  const [changePinError, setChangePinError] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
@@ -609,6 +705,35 @@ export default function App() {
       refreshMediaDevices(false);
     }
   }, [tab]);
+
+  // Polling status Online/Offline via Cloudflare Relay setiap 15 detik
+  useEffect(() => {
+    if (!api || !persisted?.savedDevices?.length) return;
+    let active = true;
+    const poll = async () => {
+      const ids = persisted.savedDevices.map((d) => d.deviceId9);
+      const res = await api.checkOnlineStatus(ids);
+      if (active && res?.status) {
+        setOnlineMap(res.status);
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [api, persisted?.savedDevices]);
+
+  const requireIdPin = (action: () => void) => {
+    if (idUnlocked || !persisted?.settings.idPinHash) {
+      action();
+    } else {
+      setUnlockPinInput('');
+      setUnlockPinError(null);
+      setPendingPinAction(() => action);
+    }
+  };
 
   // Windows Host Webcam + Microphone Capturer (saat HP meminta Kamera/Mic Laptop)
   useEffect(() => {
@@ -1048,6 +1173,7 @@ export default function App() {
             <div className="flex flex-col gap-1">
               {savedDevices.map((dev) => {
                 const live = devices.find((d) => d.id === dev.deviceId9);
+                const isOnline = Boolean(onlineMap[dev.deviceId9] || live);
                 return (
                   <button
                     key={dev.deviceId9}
@@ -1055,18 +1181,15 @@ export default function App() {
                     onClick={() => connectToSavedDevice(dev)}
                     className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
                   >
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
-                      {dev.name.slice(0, 1).toUpperCase()}
-                    </span>
+                    <DeviceAvatarBadge avatar={dev.avatar} name={dev.name} size="sm" />
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-secondary)]">
                       {dev.name}
                     </span>
-                    {live && (
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: live.busy ? '#f59e0b' : 'var(--success)' }}
-                      />
-                    )}
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      title={isOnline ? 'Online' : 'Offline'}
+                      style={{ backgroundColor: isOnline ? '#10b981' : '#ef4444' }}
+                    />
                   </button>
                 );
               })}
@@ -1203,8 +1326,19 @@ export default function App() {
                       <div className="text-[12px] font-medium uppercase tracking-wide opacity-80">
                         {isEn ? 'This PC 9-Digit ID' : 'ID 9 Digit Perangkat Ini'}
                       </div>
-                      <div className="tabular-nums mt-0.5 font-mono text-[26px] font-bold tracking-tight">
-                        {persisted ? formatId9(persisted.deviceId9) : '---'}
+                      <div className="tabular-nums mt-0.5 flex items-center gap-2.5 font-mono text-[26px] font-bold tracking-tight">
+                        <span>{persisted ? (idUnlocked ? formatId9(persisted.deviceId9) : '••• ••• •••') : '---'}</span>
+                        <button
+                          type="button"
+                          title={idUnlocked ? 'Sembunyikan ID' : 'Lihat ID (PIN 8 Angka)'}
+                          onClick={() => {
+                            if (idUnlocked) setIdUnlocked(false);
+                            else requireIdPin(() => setIdUnlocked(true));
+                          }}
+                          className="rounded-full bg-white/15 p-1.5 text-white transition-colors hover:bg-white/25"
+                        >
+                          {idUnlocked ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
                       </div>
                       {tailscaleIp && (
                         <button
@@ -1223,22 +1357,26 @@ export default function App() {
                   <div className="flex items-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (persisted?.deviceId9) {
-                          navigator.clipboard?.writeText(persisted.deviceId9);
-                          showToast(`ID PC disalin: ${formatId9(persisted.deviceId9)}`);
-                        }
-                      }}
+                      onClick={() =>
+                        requireIdPin(() => {
+                          if (persisted?.deviceId9) {
+                            navigator.clipboard?.writeText(persisted.deviceId9);
+                            showToast(`ID PC disalin: ${formatId9(persisted.deviceId9)}`);
+                          }
+                        })
+                      }
                       className="rounded-full bg-white px-4 py-2 text-[12.5px] font-semibold text-[var(--accent)] transition-transform active:scale-95"
                     >
                       {isEn ? 'Copy ID' : 'Salin ID'}
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const qr = await api?.generateHostQr();
-                        if (qr) setQrModalData(qr);
-                      }}
+                      onClick={() =>
+                        requireIdPin(async () => {
+                          const qr = await api?.generateHostQr();
+                          if (qr) setQrModalData(qr);
+                        })
+                      }
                       className="flex items-center gap-1.5 rounded-full bg-white/20 px-4 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-white/30"
                     >
                       <QrCode className="h-4 w-4" aria-hidden="true" />
@@ -1317,6 +1455,7 @@ export default function App() {
                         <tbody>
                           {savedDevices.map((dev) => {
                             const live = devices.find((d) => d.id === dev.deviceId9);
+                            const isOnline = Boolean(onlineMap[dev.deviceId9] || live);
                             return (
                               <tr
                                 key={dev.deviceId9}
@@ -1324,17 +1463,21 @@ export default function App() {
                               >
                                 <td className="py-3 font-semibold text-[var(--ink-primary)]">
                                   <div className="flex items-center gap-2.5">
-                                    <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[11px] font-bold text-[var(--accent)]">
-                                      {dev.name.slice(0, 1).toUpperCase()}
-                                    </span>
+                                    <DeviceAvatarBadge avatar={dev.avatar} name={dev.name} size="md" />
                                     <span>{dev.name}</span>
-                                    {live && (
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                        isOnline
+                                          ? 'bg-emerald-500/15 text-emerald-500'
+                                          : 'bg-red-500/15 text-red-500'
+                                      }`}
+                                    >
                                       <span
-                                        className="h-2 w-2 rounded-full"
-                                        title="Online"
-                                        style={{ backgroundColor: live.busy ? '#f59e0b' : 'var(--success)' }}
+                                        className="h-1.5 w-1.5 rounded-full"
+                                        style={{ backgroundColor: isOnline ? '#10b981' : '#ef4444' }}
                                       />
-                                    )}
+                                      {isOnline ? 'Online' : 'Offline'}
+                                    </span>
                                   </div>
                                 </td>
                                 <td className="tabular-nums py-3 font-mono text-[var(--ink-secondary)]">
@@ -1351,8 +1494,14 @@ export default function App() {
                                     </button>
                                     <button
                                       type="button"
-                                      title={isEn ? 'Rename' : 'Ganti Nama'}
-                                      onClick={() => setRenameTarget({ deviceId9: dev.deviceId9, name: dev.name })}
+                                      title={isEn ? 'Edit Profile' : 'Edit Nama & Foto Profil'}
+                                      onClick={() =>
+                                        setRenameTarget({
+                                          deviceId9: dev.deviceId9,
+                                          name: dev.name,
+                                          avatar: dev.avatar || '',
+                                        })
+                                      }
                                       className="btn-capsule-outline p-1.5 text-[var(--ink-secondary)]"
                                     >
                                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2194,7 +2343,7 @@ export default function App() {
                     {isEn ? 'This PC 9-Digit ID' : 'ID 9 Digit PC Ini'}
                   </div>
                   <div className="tabular-nums font-mono text-[12.5px] text-[var(--ink-muted)]">
-                    {formatId9(persisted.deviceId9)}
+                    ••• ••• ••• (Terkunci PIN)
                   </div>
                 </div>
                 <button
@@ -2203,12 +2352,36 @@ export default function App() {
                     const next = await api?.regenerateId();
                     if (next) {
                       setPersisted(next);
-                      showToast(`ID PC diganti ke ${formatId9(next.deviceId9)}`);
+                      showToast('ID PC diperbarui.');
                     }
                   }}
                   className="btn-capsule-outline px-4 py-1.5 text-[12.5px] font-semibold"
                 >
                   {isEn ? 'Change ID' : 'Ganti ID'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between border-t border-[var(--border-row)] pt-3">
+                <div>
+                  <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                    PIN Keamanan ID (8 Angka)
+                  </div>
+                  <div className="text-[12px] text-[var(--ink-muted)]">
+                    Wajib aktif & tidak dapat dihapus. Ubah via PIN lama atau Windows Hello / Kunci Layar.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChangePinVerified(false);
+                    setOldPinInput('');
+                    setNewPin1('');
+                    setNewPin2('');
+                    setChangePinError(null);
+                    setShowChangePinModal(true);
+                  }}
+                  className="btn-capsule-outline px-4 py-1.5 text-[12.5px] font-semibold"
+                >
+                  Ubah PIN
                 </button>
               </div>
             </section>
@@ -2583,31 +2756,94 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: RENAME SAVED DEVICE */}
+      {/* MODAL: EDIT PROFIL PERANGKAT (NAMA + FOTO 1:1 / TEMPLATE IKON BERWARNA) */}
       {renameTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
           <form
-            className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6"
+            className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6"
             onSubmit={async (e) => {
               e.preventDefault();
               if (renameTarget.name.trim()) {
-                const next = await api?.renameSavedDevice(renameTarget.deviceId9, renameTarget.name.trim());
+                const next = await api?.updateSavedDeviceProfile(
+                  renameTarget.deviceId9,
+                  renameTarget.name.trim(),
+                  renameTarget.avatar,
+                );
                 if (next) setPersisted(next);
               }
               setRenameTarget(null);
             }}
           >
             <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
-              {isEn ? 'Rename Device' : 'Ganti Nama Perangkat'}
+              {isEn ? 'Edit Device Profile' : 'Edit Profil Perangkat'}
             </h2>
-            <input
-              type="text"
-              autoFocus
-              value={renameTarget.name}
-              onChange={(e) => setRenameTarget({ ...renameTarget, name: e.target.value })}
-              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
-            />
-            <div className="flex justify-end gap-2">
+            <div className="flex items-center gap-3.5">
+              <DeviceAvatarBadge avatar={renameTarget.avatar} name={renameTarget.name} size="lg" />
+              <div className="flex flex-col gap-1.5">
+                <label className="btn-capsule-outline inline-flex cursor-pointer items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-semibold">
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Pilih Foto Galeri (1:1)</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (ev) => {
+                      const f = ev.target.files?.[0];
+                      if (!f) return;
+                      try {
+                        const b64 = await cropImageFileToSquareBase64(f);
+                        setRenameTarget((cur) => (cur ? { ...cur, avatar: b64 } : null));
+                      } catch {
+                        showToast('Gagal memproses gambar.');
+                      }
+                    }}
+                  />
+                </label>
+                {renameTarget.avatar && (
+                  <button
+                    type="button"
+                    onClick={() => setRenameTarget((cur) => (cur ? { ...cur, avatar: '' } : null))}
+                    className="text-left text-[11.5px] font-medium text-[var(--danger)] hover:underline"
+                  >
+                    Reset ikon default
+                  </button>
+                )}
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] text-[var(--ink-muted)]">Nama Perangkat</label>
+              <input
+                type="text"
+                autoFocus
+                value={renameTarget.name}
+                onChange={(e) => setRenameTarget({ ...renameTarget, name: e.target.value })}
+                className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 text-[13.5px]"
+              />
+            </div>
+            <div>
+              <div className="mb-2 text-[12px] font-semibold text-[var(--ink-muted)]">Template Ikon Berwarna (1:1)</div>
+              <div className="grid grid-cols-8 gap-2">
+                {AVATAR_TEMPLATES.map((tpl) => {
+                  const IconComp = tpl.icon;
+                  const active = renameTarget.avatar === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      title={tpl.label}
+                      onClick={() => setRenameTarget({ ...renameTarget, avatar: tpl.id })}
+                      className={`flex h-9 w-9 items-center justify-center rounded-xl text-white transition-transform hover:scale-105 ${
+                        active ? 'ring-2 ring-[var(--ink-primary)] ring-offset-2 ring-offset-[var(--surface-panel)]' : ''
+                      }`}
+                      style={{ backgroundColor: tpl.bg }}
+                    >
+                      <IconComp className="h-4 w-4" />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
               <button type="button" onClick={() => setRenameTarget(null)} className="btn-capsule-outline px-4 py-1.5 text-[12.5px]">
                 {isEn ? 'Cancel' : 'Batal'}
               </button>
@@ -2619,11 +2855,11 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: LOKASI PERANGKAT (EMBEDDED MAPS LANGSUNG DI MOREMTA) */}
+      {/* MODAL: LOKASI PERANGKAT (OPENSTREETMAP EMBED + GOOGLE MAPS LINK) */}
       {showLocationModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
           <div className="modal-enter workspace-panel flex w-full max-w-2xl flex-col gap-3 p-5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
                   {isEn ? `Device Location • ${session.hostName}` : `Lokasi Perangkat • ${session.hostName}`}
@@ -2640,6 +2876,19 @@ export default function App() {
                 )}
               </div>
               <div className="flex items-center gap-2">
+                {session.remoteLocation && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      api?.openExternal(
+                        `https://maps.google.com/?q=${session.remoteLocation!.lat},${session.remoteLocation!.lng}`,
+                      )
+                    }
+                    className="btn-capsule-outline px-3 py-1.5 text-[12px] font-semibold"
+                  >
+                    Buka Google Maps
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => api?.sendVideoControl({ action: 'request_location' })}
@@ -2661,12 +2910,256 @@ export default function App() {
                 <iframe
                   title="Peta Lokasi Perangkat"
                   className="h-full w-full border-0"
-                  src={`https://maps.google.com/maps?q=${session.remoteLocation.lat},${session.remoteLocation.lng}&z=17&output=embed`}
+                  src={`https://www.openstreetmap.org/export/embed.html?bbox=${session.remoteLocation.lng - 0.004}%2C${session.remoteLocation.lat - 0.003}%2C${session.remoteLocation.lng + 0.004}%2C${session.remoteLocation.lat + 0.003}&layer=mapnik&marker=${session.remoteLocation.lat}%2C${session.remoteLocation.lng}`}
                 />
               ) : (
                 <div className="flex h-full items-center justify-center text-[13px] text-[var(--ink-muted)]">
                   Menunggu koordinat dari {session.hostName}...
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL WAJIB: BUAT PIN ID (8 ANGKA) SAAT PERTAMA KALI BUKA */}
+      {persisted && !persisted.settings.idPinHash && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/70 p-4 backdrop-blur-sm" role="dialog" aria-modal="true">
+          <form
+            className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (createPin1.length !== 8) {
+                setCreatePinError('PIN harus tepat 8 angka.');
+                return;
+              }
+              if (createPin1 !== createPin2) {
+                setCreatePinError('Konfirmasi PIN tidak cocok.');
+                return;
+              }
+              const hash = await sha256Hex(createPin1);
+              await updateSetting({ idPinHash: hash });
+              setCreatePin1('');
+              setCreatePin2('');
+              setCreatePinError(null);
+              showToast('PIN ID 8 angka berhasil disimpan.');
+            }}
+          >
+            <div className="flex items-center gap-2.5">
+              <Lock className="h-5 w-5 text-[var(--accent)]" />
+              <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">Buat PIN ID (8 Angka)</h2>
+            </div>
+            <p className="text-[12.5px] text-[var(--ink-muted)]">
+              PIN 8 angka ini wajib dibuat untuk melindungi ID perangkat Anda agar tidak mudah dilihat orang lain.
+            </p>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="PIN Baru (8 angka)"
+              value={createPin1}
+              onChange={(e) => {
+                setCreatePin1(e.target.value.replace(/\D/g, '').slice(0, 8));
+                setCreatePinError(null);
+              }}
+              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 font-mono text-[14px]"
+            />
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="Konfirmasi PIN (8 angka)"
+              value={createPin2}
+              onChange={(e) => {
+                setCreatePin2(e.target.value.replace(/\D/g, '').slice(0, 8));
+                setCreatePinError(null);
+              }}
+              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 font-mono text-[14px]"
+            />
+            {createPinError && <p className="text-[12px] font-medium text-[var(--danger)]">{createPinError}</p>}
+            <button type="submit" className="btn-capsule-primary w-full py-2 text-[13px] font-semibold">
+              Simpan PIN ID
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: MASUKKAN PIN ID UNTUK MELIHAT / SALIN / QR ID */}
+      {pendingPinAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <form
+            className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (unlockPinInput.length !== 8) {
+                setUnlockPinError('Masukkan tepat 8 angka.');
+                return;
+              }
+              const hash = await sha256Hex(unlockPinInput);
+              if (hash === persisted?.settings.idPinHash) {
+                setIdUnlocked(true);
+                const act = pendingPinAction;
+                setPendingPinAction(null);
+                setUnlockPinInput('');
+                setUnlockPinError(null);
+                act();
+              } else {
+                setUnlockPinError('PIN salah. Silakan coba lagi.');
+              }
+            }}
+          >
+            <div className="flex items-center gap-2.5">
+              <Lock className="h-5 w-5 text-[var(--accent)]" />
+              <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">Masukkan PIN ID</h2>
+            </div>
+            <p className="text-[12.5px] text-[var(--ink-muted)]">
+              Masukkan PIN 8 angka untuk melihat, menyalin, atau menampilkan QR ID perangkat ini.
+            </p>
+            <input
+              type="password"
+              autoFocus
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="PIN 8 angka"
+              value={unlockPinInput}
+              onChange={(e) => {
+                setUnlockPinInput(e.target.value.replace(/\D/g, '').slice(0, 8));
+                setUnlockPinError(null);
+              }}
+              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 font-mono text-[14px]"
+            />
+            {unlockPinError && <p className="text-[12px] font-medium text-[var(--danger)]">{unlockPinError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingPinAction(null)}
+                className="btn-capsule-outline px-4 py-1.5 text-[12.5px]"
+              >
+                Batal
+              </button>
+              <button type="submit" className="btn-capsule-primary px-5 py-1.5 text-[12.5px] font-semibold">
+                Buka ID
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL: UBAH PIN ID (VERIFIKASI PIN LAMA ATAU WINDOWS HELLO / KUNCI LAYAR) */}
+      {showChangePinModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6">
+            <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">Ubah PIN ID (8 Angka)</h2>
+            {!changePinVerified ? (
+              <div className="space-y-3">
+                <p className="text-[12.5px] text-[var(--ink-muted)]">
+                  Verifikasi terlebih dahulu dengan PIN ID lama atau Windows Hello / Kunci Layar laptop Anda.
+                </p>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  placeholder="PIN ID Lama (8 angka)"
+                  value={oldPinInput}
+                  onChange={(e) => {
+                    setOldPinInput(e.target.value.replace(/\D/g, '').slice(0, 8));
+                    setChangePinError(null);
+                  }}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 font-mono text-[14px]"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const hash = await sha256Hex(oldPinInput);
+                    if (hash === persisted?.settings.idPinHash) {
+                      setChangePinVerified(true);
+                      setChangePinError(null);
+                    } else {
+                      setChangePinError('PIN lama salah.');
+                    }
+                  }}
+                  className="btn-capsule-primary w-full py-2 text-[12.5px] font-semibold"
+                >
+                  Verifikasi PIN Lama
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setChangePinError(null);
+                    const res = await api?.verifyOsAuth();
+                    if (res?.ok) {
+                      setChangePinVerified(true);
+                    } else {
+                      setChangePinError(res?.error || 'Verifikasi Windows Hello gagal atau dibatalkan.');
+                    }
+                  }}
+                  className="btn-capsule-outline flex w-full items-center justify-center gap-2 py-2 text-[12.5px] font-semibold"
+                >
+                  <Fingerprint className="h-4 w-4" />
+                  <span>Verifikasi Windows Hello / Kunci Layar</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <p className="text-[12.5px] font-medium text-emerald-500">
+                  Verifikasi berhasil! Masukkan PIN ID baru (8 angka).
+                </p>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  placeholder="PIN Baru (8 angka)"
+                  value={newPin1}
+                  onChange={(e) => {
+                    setNewPin1(e.target.value.replace(/\D/g, '').slice(0, 8));
+                    setChangePinError(null);
+                  }}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 font-mono text-[14px]"
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  placeholder="Konfirmasi PIN Baru"
+                  value={newPin2}
+                  onChange={(e) => {
+                    setNewPin2(e.target.value.replace(/\D/g, '').slice(0, 8));
+                    setChangePinError(null);
+                  }}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3.5 py-2 font-mono text-[14px]"
+                />
+              </div>
+            )}
+            {changePinError && <p className="text-[12px] font-medium text-[var(--danger)]">{changePinError}</p>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowChangePinModal(false)}
+                className="btn-capsule-outline px-4 py-1.5 text-[12.5px]"
+              >
+                Batal
+              </button>
+              {changePinVerified && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (newPin1.length !== 8) {
+                      setChangePinError('PIN baru harus tepat 8 angka.');
+                      return;
+                    }
+                    if (newPin1 !== newPin2) {
+                      setChangePinError('Konfirmasi PIN baru tidak cocok.');
+                      return;
+                    }
+                    const hash = await sha256Hex(newPin1);
+                    await updateSetting({ idPinHash: hash });
+                    setShowChangePinModal(false);
+                    showToast('PIN ID 8 angka berhasil diperbarui.');
+                  }}
+                  className="btn-capsule-primary px-5 py-1.5 text-[12.5px] font-semibold"
+                >
+                  Simpan PIN Baru
+                </button>
               )}
             </div>
           </div>
