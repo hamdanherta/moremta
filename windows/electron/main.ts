@@ -371,21 +371,40 @@ function registerIpc() {
   ipcMain.handle('moremta:send-file-to-device', async (_e, payload: { deviceId9: string; deviceName: string }) => {
     if (!mainWindow) return { ok: false, error: 'Jendela tidak aktif.' };
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: `Pilih File untuk Dikirim ke ${payload.deviceName}`,
-      properties: ['openFile'],
+      title: `Pilih File (bisa lebih dari satu) untuk Dikirim ke ${payload.deviceName}`,
+      properties: ['openFile', 'multiSelections'],
     });
     if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
     const st = store.getState();
-    return await sendFileDirectViaRelay({
-      targetDeviceId9: payload.deviceId9,
-      targetDeviceName: payload.deviceName,
-      senderClientId: st.clientId,
-      senderName: st.settings.deviceName || os.hostname() || 'Windows PC',
-      filePath: res.filePaths[0],
-      onUpdate: (u) => {
-        mainWindow?.webContents.send('moremta:direct-file-update', u);
-      },
-    });
+    const total = res.filePaths.length;
+    for (let i = 0; i < total; i++) {
+      const fp = res.filePaths[i];
+      const isLast = i === total - 1;
+      const result = await sendFileDirectViaRelay({
+        targetDeviceId9: payload.deviceId9,
+        targetDeviceName: payload.deviceName,
+        senderClientId: st.clientId,
+        senderName: st.settings.deviceName || os.hostname() || 'Windows PC',
+        filePath: fp,
+        batchIndex: i + 1,
+        batchTotal: total,
+        onUpdate: (u) => {
+          // Tahan status 'completed' sampai file terakhir dalam antrean selesai terkirim
+          if (!isLast && u.status === 'completed') {
+            mainWindow?.webContents.send('moremta:direct-file-update', {
+              ...u,
+              status: 'verifying',
+            });
+            return;
+          }
+          mainWindow?.webContents.send('moremta:direct-file-update', u);
+        },
+      });
+      if (!result.ok) {
+        return { ok: false, error: result.error, count: i };
+      }
+    }
+    return { ok: true, count: total };
   });
 
   ipcMain.handle('moremta:respond-file-offer', (_e, payload: { transferId: string; accept: boolean }) => {

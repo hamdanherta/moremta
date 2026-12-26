@@ -20,6 +20,8 @@ export interface DirectFileTransferUpdate {
   status: 'connecting' | 'transferring' | 'verifying' | 'completed' | 'failed' | 'rejected';
   savedPath?: string;
   errorMessage?: string;
+  batchIndex?: number;
+  batchTotal?: number;
 }
 
 function computeFileSha256(filePath: string): Promise<string> {
@@ -39,6 +41,8 @@ export async function sendFileDirectViaRelay(params: {
   senderName: string;
   filePath: string;
   relayBaseUrl?: string;
+  batchIndex?: number;
+  batchTotal?: number;
   onUpdate: (u: DirectFileTransferUpdate) => void;
 }): Promise<{ ok: boolean; error?: string }> {
   const cleanId = params.targetDeviceId9.replace(/\D/g, '');
@@ -58,6 +62,8 @@ export async function sendFileDirectViaRelay(params: {
       sizeBytes: stat.size,
       bytesTransferred: 0,
       status: 'connecting',
+      batchIndex: params.batchIndex,
+      batchTotal: params.batchTotal,
       ...partial,
     });
   };
@@ -97,7 +103,7 @@ export async function sendFileDirectViaRelay(params: {
             clientId: params.senderClientId,
             clientName: params.senderName,
             platform: 'windows',
-            appVersion: '4.5.0',
+            appVersion: '4.5.2',
             connectMethod: 'id',
             targetId: cleanId,
             clientNonce: crypto.randomBytes(16).toString('hex'),

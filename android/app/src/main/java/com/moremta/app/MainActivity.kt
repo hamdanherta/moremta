@@ -360,21 +360,26 @@ private fun MoremtaMainApp(
     var pendingFileTarget by remember { mutableStateOf<SavedDevice?>(null) }
     val directFileModal by DirectFileTransferBus.activeModal.collectAsState()
 
+    val fileCopyScope = rememberCoroutineScope()
+
     val directFilePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris: List<Uri> ->
         val target = pendingFileTarget
         pendingFileTarget = null
-        if (uri != null && target != null) {
-            val copied = copyUriToTempFile(context, uri)
-            if (copied != null) {
-                DirectFileTransferBus.sendFileToDevice(
-                    store = store,
-                    targetDeviceId9 = target.deviceId9,
-                    targetDeviceName = target.name,
-                    file = copied.first,
-                    mimeType = copied.second,
-                )
+        if (uris.isNotEmpty() && target != null) {
+            fileCopyScope.launch {
+                val copiedFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uris.mapNotNull { uri -> copyUriToTempFile(context, uri) }
+                }
+                if (copiedFiles.isNotEmpty()) {
+                    DirectFileTransferBus.sendFilesToDevice(
+                        store = store,
+                        targetDeviceId9 = target.deviceId9,
+                        targetDeviceName = target.name,
+                        files = copiedFiles,
+                    )
+                }
             }
         }
     }
@@ -493,13 +498,15 @@ private fun MoremtaMainApp(
                 )
             },
             title = {
+                val batchSuffix = if (modal.batchTotal > 1) " (${modal.batchIndex}/${modal.batchTotal})" else ""
                 Text(
                     text = when {
                         isDone && modal.direction == "incoming" -> "File Berhasil Diterima!"
+                        isDone && modal.batchTotal > 1 -> "${modal.batchTotal} File Berhasil Dikirim!"
                         isDone -> "File Berhasil Dikirim!"
-                        isErr -> "Pengiriman File Gagal"
+                        isErr -> "Pengiriman File Gagal$batchSuffix"
                         modal.direction == "incoming" -> "Menerima File..."
-                        else -> "Mengirim File..."
+                        else -> "Mengirim File$batchSuffix..."
                     },
                     fontWeight = FontWeight.Bold,
                 )
@@ -534,7 +541,13 @@ private fun MoremtaMainApp(
                             "Download/${appState.settings.downloadSubfolder}"
                         }
                         Text(
-                            text = if (modal.direction == "incoming") "File tersimpan di folder $folderLabel." else "File berhasil terkirim & terverifikasi.",
+                            text = if (modal.direction == "incoming") {
+                                "File tersimpan di folder $folderLabel."
+                            } else if (modal.batchTotal > 1) {
+                                "Semua ${modal.batchTotal} file berhasil terkirim & terverifikasi."
+                            } else {
+                                "File berhasil terkirim & terverifikasi."
+                            },
                             fontSize = 12.5.sp,
                             color = Color(0xFF10B981),
                             fontWeight = FontWeight.Medium,
@@ -657,17 +670,24 @@ private fun MoremtaMainApp(
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val copied = copyUriToTempFile(context, uri)
-            if (copied != null) {
-                HostRuntimeState.sendFileFromHost(copied.first, copied.second)
-                Toast.makeText(
-                    context,
-                    if (isEn) "Offering ${copied.first.name}..." else "Menawarkan file ${copied.first.name}...",
-                    Toast.LENGTH_SHORT,
-                ).show()
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            fileCopyScope.launch {
+                val copiedFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    uris.mapNotNull { uri -> copyUriToTempFile(context, uri) }
+                }
+                if (copiedFiles.isNotEmpty()) {
+                    copiedFiles.forEach { copied ->
+                        HostRuntimeState.sendFileFromHost(copied.first, copied.second)
+                    }
+                    val label = if (copiedFiles.size > 1) {
+                        if (isEn) "Offering ${copiedFiles.size} files..." else "Menawarkan ${copiedFiles.size} file..."
+                    } else {
+                        if (isEn) "Offering ${copiedFiles.first().first.name}..." else "Menawarkan file ${copiedFiles.first().first.name}..."
+                    }
+                    Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

@@ -1,6 +1,6 @@
 {
   "name": "moremta-windows",
-  "version": "4.5.1",
+  "version": "4.5.2",
   "private": true,
   "description": "Moremta Windows Controller (Electron + React + TypeScript + WebCodecs)",
   "main": "dist-electron/main.cjs",

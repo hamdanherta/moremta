@@ -82,6 +82,8 @@ interface DirectFileTransferUpdate {
   status: 'connecting' | 'transferring' | 'verifying' | 'completed' | 'failed' | 'rejected';
   savedPath?: string;
   errorMessage?: string;
+  batchIndex?: number;
+  batchTotal?: number;
 }
 
 interface SessionSnapshot {
@@ -1893,7 +1895,7 @@ export default function App() {
                     {isEn ? 'Send File Directly to Saved Devices' : 'Kirim File Langsung ke Perangkat Tersimpan'}
                   </h2>
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-muted)]">
-                    Kirim file antar PC &amp; HP secara langsung tanpa harus membuka mode layar atau kamera.
+                    Kirim satu atau banyak file sekaligus antar PC &amp; HP tanpa harus membuka mode layar atau kamera.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2907,18 +2909,25 @@ export default function App() {
       {directFileModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
           <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
                 {directFileModal.status === 'completed'
                   ? directFileModal.direction === 'incoming'
                     ? 'File Berhasil Diterima!'
-                    : 'File Berhasil Dikirim!'
+                    : directFileModal.batchTotal && directFileModal.batchTotal > 1
+                      ? `${directFileModal.batchTotal} File Berhasil Dikirim!`
+                      : 'File Berhasil Dikirim!'
                   : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
                     ? 'Pengiriman File Gagal'
                     : directFileModal.direction === 'incoming'
                       ? `Menerima File dari ${directFileModal.peerName}`
                       : `Mengirim File ke ${directFileModal.peerName}`}
               </h2>
+              {directFileModal.batchTotal && directFileModal.batchTotal > 1 && (
+                <span className="tabular-nums shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent)]">
+                  File {directFileModal.batchIndex ?? 1} / {directFileModal.batchTotal}
+                </span>
+              )}
             </div>
 
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
@@ -2959,7 +2968,9 @@ export default function App() {
               )}
               {directFileModal.status === 'completed' && (
                 <div className="mt-2 text-[12.5px] font-semibold text-emerald-500">
-                  ✓ Transfer selesai &amp; terverifikasi aman.
+                  {directFileModal.batchTotal && directFileModal.batchTotal > 1
+                    ? `✓ Semua ${directFileModal.batchTotal} file selesai & terverifikasi aman.`
+                    : '✓ Transfer selesai & terverifikasi aman.'}
                 </div>
               )}
               {(directFileModal.status === 'failed' || directFileModal.status === 'rejected') && (
