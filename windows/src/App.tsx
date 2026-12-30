@@ -79,7 +79,8 @@ interface DirectFileTransferUpdate {
   fileName: string;
   sizeBytes: number;
   bytesTransferred: number;
-  status: 'connecting' | 'transferring' | 'verifying' | 'completed' | 'failed' | 'rejected';
+  status: 'connecting' | 'transferring' | 'verifying' | 'completed' | 'failed' | 'rejected' | 'cancelled';
+  viaLan?: boolean;
   savedPath?: string;
   errorMessage?: string;
   batchIndex?: number;
@@ -305,6 +306,7 @@ interface MoremtaDesktopApi {
   sendClipboard: () => Promise<{ ok: boolean; length?: number; error?: string }>;
   pickAndSendFile: () => Promise<{ ok: boolean; count: number }>;
   sendFileToDevice: (deviceId9: string, deviceName: string) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
+  cancelDirectFile: () => Promise<boolean>;
   sendFilePath: (filePath: string) => Promise<{ ok: boolean }>;
   respondFileOffer: (transferId: string, accept: boolean) => Promise<boolean>;
   cancelTransfer: (transferId: string) => Promise<boolean>;
@@ -2917,8 +2919,10 @@ export default function App() {
                     : directFileModal.batchTotal && directFileModal.batchTotal > 1
                       ? `${directFileModal.batchTotal} File Berhasil Dikirim!`
                       : 'File Berhasil Dikirim!'
-                  : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
-                    ? 'Pengiriman File Gagal'
+                  : directFileModal.status === 'cancelled'
+                    ? 'Pengiriman Dibatalkan'
+                    : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
+                      ? 'Pengiriman File Gagal'
                     : directFileModal.direction === 'incoming'
                       ? `Menerima File dari ${directFileModal.peerName}`
                       : `Mengirim File ke ${directFileModal.peerName}`}
@@ -2973,17 +2977,33 @@ export default function App() {
                     : '✓ Transfer selesai & terverifikasi aman.'}
                 </div>
               )}
-              {(directFileModal.status === 'failed' || directFileModal.status === 'rejected') && (
+              {(directFileModal.status === 'failed' || directFileModal.status === 'rejected' || directFileModal.status === 'cancelled') && (
                 <div className="mt-2 flex items-center gap-2 text-[12.5px] font-medium text-[var(--danger)]">
                   <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{cleanErrorMessage(directFileModal.errorMessage || 'Pengiriman gagal.')}</span>
+                  <span>{cleanErrorMessage(directFileModal.errorMessage || 'Pengiriman dibatalkan.')}</span>
                 </div>
               )}
             </div>
 
+            {directFileModal.direction === 'outgoing' &&
+              (directFileModal.status === 'connecting' ||
+                directFileModal.status === 'transferring' ||
+                directFileModal.status === 'verifying') && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => api?.cancelDirectFile()}
+                    className="rounded-full bg-red-600 px-5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-red-700 active:scale-95"
+                  >
+                    Batalkan Pengiriman
+                  </button>
+                </div>
+              )}
+
             {(directFileModal.status === 'completed' ||
               directFileModal.status === 'failed' ||
-              directFileModal.status === 'rejected') && (
+              directFileModal.status === 'rejected' ||
+              directFileModal.status === 'cancelled') && (
               <div className="flex justify-end gap-2">
                 {directFileModal.status === 'completed' && directFileModal.direction === 'incoming' && (
                   <button

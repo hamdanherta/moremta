@@ -21,7 +21,7 @@ import {
   VIDEO_HEADER_SIZE,
   WS_CONTROL_PATH,
 } from '../src/protocol/protocol';
-import { DirectFileTransferUpdate } from './directFileSender';
+import { computeFileSha256Streaming, DirectFileTransferUpdate } from './directFileSender';
 
 export interface IncomingHostAuthPrompt {
   clientId: string;
@@ -104,6 +104,7 @@ export class WindowsWssHost {
       expectedSha256: string;
       bytesReceived: number;
       lastEmitMs: number;
+      lastAckBytes: number;
     }
   >();
   private status: HostServerStatus = {
@@ -361,8 +362,14 @@ export class WindowsWssHost {
             fs.writeSync(stream.fd, Buffer.from(decoded.payload), 0, decoded.payload.byteLength, decoded.offset);
             stream.bytesReceived = Math.max(stream.bytesReceived, decoded.offset + decoded.payload.byteLength);
             const now = Date.now();
-            if (now - stream.lastEmitMs >= 80 || stream.bytesReceived >= stream.sizeBytes) {
+            // Kirim ACK file_progress tiap 512 KB atau 180ms untuk Sliding-Window Flow Control (anti stuck & anti drop!)
+            if (stream.bytesReceived - stream.lastAckBytes >= 512 * 1024 || now - stream.lastEmitMs >= 180 || stream.bytesReceived >= stream.sizeBytes) {
+              stream.lastAckBytes = stream.bytesReceived;
               stream.lastEmitMs = now;
+              this.sendJson(ws, 'file_progress', {
+                transferId: decoded.transferId,
+                bytesReceived: stream.bytesReceived,
+              });
               this.onDirectFileUpdate?.({
                 transferId: decoded.transferId,
                 direction: 'incoming',
@@ -573,6 +580,7 @@ export class WindowsWssHost {
             expectedSha256,
             bytesReceived: 0,
             lastEmitMs: 0,
+            lastAckBytes: 0,
           });
           this.onDirectFileUpdate?.({
             transferId,
@@ -587,6 +595,35 @@ export class WindowsWssHost {
           break;
         }
 
+        case 'file_cancel': {
+          if (!authenticated) break;
+          const transferId = String(p.transferId || '');
+          const stream = this.incomingDirectFiles.get(transferId);
+          if (!stream) break;
+          this.incomingDirectFiles.delete(transferId);
+          try {
+            fs.closeSync(stream.fd);
+          } catch {
+            // ignore
+          }
+          try {
+            fs.unlinkSync(stream.tempPath);
+          } catch {
+            // ignore
+          }
+          this.onDirectFileUpdate?.({
+            transferId,
+            direction: 'incoming',
+            peerName: stream.peerName,
+            fileName: stream.fileName,
+            sizeBytes: stream.sizeBytes,
+            bytesTransferred: stream.bytesReceived,
+            status: 'cancelled',
+            errorMessage: 'Pengiriman dibatalkan oleh pengirim.',
+          });
+          break;
+        }
+
         case 'file_complete': {
           if (!authenticated) break;
           const transferId = String(p.transferId || '');
@@ -598,7 +635,17 @@ export class WindowsWssHost {
           } catch {
             // ignore
           }
-          const actualSha = sha256Hex(fs.readFileSync(stream.tempPath));
+          this.onDirectFileUpdate?.({
+            transferId,
+            direction: 'incoming',
+            peerName: stream.peerName,
+            fileName: stream.fileName,
+            sizeBytes: stream.sizeBytes,
+            bytesTransferred: stream.bytesReceived,
+            status: 'verifying',
+          });
+          // Streaming SHA-256 (aman hingga 10 GB, tidak memuat seluruh file ke RAM!)
+          const actualSha = await computeFileSha256Streaming(stream.tempPath);
           if (stream.expectedSha256 && actualSha.toLowerCase() !== stream.expectedSha256.toLowerCase()) {
             try {
               fs.unlinkSync(stream.tempPath);

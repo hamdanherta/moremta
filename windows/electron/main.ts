@@ -6,14 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { parseQrUri } from './crypto';
-import { sendFileDirectViaRelay } from './directFileSender';
+import { cancelActiveDirectTransfer, sendFileDirectViaRelay } from './directFileSender';
 import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
 import { WindowsStore } from './store';
 import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '4.5.2';
+const APP_VERSION = '4.6.0';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -394,6 +394,7 @@ function registerIpc() {
     });
     if (res.canceled || res.filePaths.length === 0) return { ok: false, canceled: true };
     const st = store.getState();
+    const saved = st.savedDevices.find((d) => d.deviceId9 === payload.deviceId9.replace(/\D/g, ''));
     const total = res.filePaths.length;
     for (let i = 0; i < total; i++) {
       const fp = res.filePaths[i];
@@ -401,6 +402,8 @@ function registerIpc() {
       const result = await sendFileDirectViaRelay({
         targetDeviceId9: payload.deviceId9,
         targetDeviceName: payload.deviceName,
+        targetLastIp: saved?.lastIp || null,
+        targetPort: saved?.port || 47800,
         senderClientId: st.clientId,
         senderName: st.settings.deviceName || os.hostname() || 'Windows PC',
         filePath: fp,
@@ -428,6 +431,10 @@ function registerIpc() {
   ipcMain.handle('moremta:respond-file-offer', (_e, payload: { transferId: string; accept: boolean }) => {
     wssClient.respondIncomingFileOffer(payload.transferId, payload.accept);
     return true;
+  });
+
+  ipcMain.handle('moremta:cancel-direct-file', () => {
+    return cancelActiveDirectTransfer();
   });
 
   ipcMain.handle('moremta:cancel-transfer', (_e, transferId: string) => {

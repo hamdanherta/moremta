@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '4.5.2',
+  appVersion: '4.6.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
   pickAndSendFile: () => ipcRenderer.invoke('moremta:pick-and-send-file'),
   sendFileToDevice: (deviceId9: string, deviceName: string) =>
     ipcRenderer.invoke('moremta:send-file-to-device', { deviceId9, deviceName }),
+  cancelDirectFile: () => ipcRenderer.invoke('moremta:cancel-direct-file'),
   sendFilePath: (filePath: string) => ipcRenderer.invoke('moremta:send-file-path', filePath),
   respondFileOffer: (transferId: string, accept: boolean) =>
     ipcRenderer.invoke('moremta:respond-file-offer', { transferId, accept }),

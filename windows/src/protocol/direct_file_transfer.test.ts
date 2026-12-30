@@ -11,12 +11,12 @@ describe('Direct File Transfer via Relay (file_only — PC/HP 4-way protocol)', 
   it('completes end-to-end multi-chunk transfer with SHA-256 verification without screen/camera', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moremta-file-test-'));
     const srcFile = path.join(tmpDir, 'sample_video_chunk.bin');
-    // 180 KB payload (3 chunks of 64 KB)
-    const payload = crypto.randomBytes(180 * 1024);
+    const payload = crypto.randomBytes(2 * 1024 * 1024 + 50 * 1024); // > 2 MB (triggers sliding-window ACK!)
     fs.writeFileSync(srcFile, payload);
     const expectedSha = crypto.createHash('sha256').update(payload).digest('hex');
 
     const receivedChunks: Buffer[] = [];
+    let receivedBytes = 0;
     let receivedPurpose = '';
     let receivedFileName = '';
     let receivedSha = '';
@@ -34,6 +34,8 @@ describe('Direct File Transfer via Relay (file_only — PC/HP 4-way protocol)', 
           expect(decoded).not.toBeNull();
           if (decoded) {
             receivedChunks.push(Buffer.from(decoded.payload));
+            receivedBytes += decoded.payload.byteLength;
+            ws.send(JSON.stringify(createEnvelope('file_progress', { transferId: decoded.transferId, bytesReceived: receivedBytes })));
           }
           return;
         }

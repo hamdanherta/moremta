@@ -13,8 +13,10 @@ import com.moremta.app.protocol.CapabilitiesPayload
 import com.moremta.app.protocol.ErrorCodes
 import com.moremta.app.protocol.ErrorPayload
 import com.moremta.app.protocol.FileAcceptPayload
+import com.moremta.app.protocol.FileCancelPayload
 import com.moremta.app.protocol.FileCompletePayload
 import com.moremta.app.protocol.FileOfferPayload
+import com.moremta.app.protocol.FileProgressPayload
 import com.moremta.app.protocol.HelloAckPayload
 import com.moremta.app.protocol.HelloPayload
 import com.moremta.app.protocol.HostStatePayload
@@ -80,6 +82,7 @@ class RelayHostClient(
         val expectedSha256: String,
         var bytesReceived: Long = 0L,
         var lastEmitMs: Long = 0L,
+        var lastAckBytes: Long = 0L,
     )
 
     private val incomingFiles = ConcurrentHashMap<String, IncomingDirectStream>()
@@ -349,10 +352,40 @@ class RelayHostClient(
                 )
             }
 
+            "file_cancel" -> {
+                val cancel = runCatching { ProtocolJson.decodeFromJsonElement<FileCancelPayload>(env.payload) }.getOrNull() ?: return
+                val stream = incomingFiles.remove(cancel.transferId) ?: return
+                runCatching { stream.raf.close() }
+                runCatching { stream.tempFile.delete() }
+                DirectFileTransferBus.emitUpdate(
+                    DirectFileTransferUi(
+                        transferId = cancel.transferId,
+                        direction = "incoming",
+                        peerName = stream.peerName,
+                        fileName = stream.fileName,
+                        sizeBytes = stream.sizeBytes,
+                        bytesTransferred = stream.bytesReceived,
+                        status = "cancelled",
+                        errorMessage = "Pengiriman dibatalkan oleh pengirim.",
+                    ),
+                )
+            }
+
             "file_complete" -> {
                 val complete = runCatching { ProtocolJson.decodeFromJsonElement<FileCompletePayload>(env.payload) }.getOrNull() ?: return
                 val stream = incomingFiles.remove(complete.transferId) ?: return
                 runCatching { stream.raf.close() }
+                DirectFileTransferBus.emitUpdate(
+                    DirectFileTransferUi(
+                        transferId = complete.transferId,
+                        direction = "incoming",
+                        peerName = stream.peerName,
+                        fileName = stream.fileName,
+                        sizeBytes = stream.sizeBytes,
+                        bytesTransferred = stream.bytesReceived,
+                        status = "verifying",
+                    ),
+                )
                 val actualSha = computeSha256(stream.tempFile)
                 if (stream.expectedSha256.isNotBlank() && !actualSha.equals(stream.expectedSha256, ignoreCase = true)) {
                     runCatching { stream.tempFile.delete() }
@@ -486,8 +519,14 @@ class RelayHostClient(
                 stream.raf.write(chunk.payload)
                 stream.bytesReceived = maxOf(stream.bytesReceived, chunk.offset + chunk.payload.size)
                 val now = System.currentTimeMillis()
-                if (now - stream.lastEmitMs >= 80L || stream.bytesReceived >= stream.sizeBytes) {
+                // Kirim ACK file_progress tiap 512 KB atau 180ms untuk Sliding-Window Flow Control (anti stuck & anti drop!)
+                if (stream.bytesReceived - stream.lastAckBytes >= 512L * 1024L || now - stream.lastEmitMs >= 180L || stream.bytesReceived >= stream.sizeBytes) {
+                    stream.lastAckBytes = stream.bytesReceived
                     stream.lastEmitMs = now
+                    sendEnvelope(
+                        "file_progress",
+                        ProtocolJson.encodeToJsonElement(FileProgressPayload(tid, stream.bytesReceived)),
+                    )
                     DirectFileTransferBus.emitUpdate(
                         DirectFileTransferUi(
                             transferId = tid,
@@ -536,7 +575,7 @@ class RelayHostClient(
 
     private fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(65_536)
+        val buf = ByteArray(256 * 1024)
         FileInputStream(file).use { fis ->
             while (true) {
                 val n = fis.read(buf)

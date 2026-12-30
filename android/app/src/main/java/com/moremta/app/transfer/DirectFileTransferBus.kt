@@ -1,11 +1,17 @@
 package com.moremta.app.transfer
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.moremta.app.BuildConfig
 import com.moremta.app.data.MoremtaStore
 import com.moremta.app.protocol.BinaryFrameCodec
 import com.moremta.app.protocol.FileAcceptPayload
+import com.moremta.app.protocol.FileCancelPayload
 import com.moremta.app.protocol.FileCompletePayload
 import com.moremta.app.protocol.FileOfferPayload
+import com.moremta.app.protocol.FileProgressPayload
+import com.moremta.app.protocol.HelloAckPayload
 import com.moremta.app.protocol.HelloPayload
 import com.moremta.app.protocol.MessageEnvelope
 import com.moremta.app.protocol.ProtocolConstants
@@ -21,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -33,11 +40,16 @@ import okhttp3.WebSocketListener
 import okio.ByteString.Companion.toByteString
 import java.io.File
 import java.io.FileInputStream
-import java.io.RandomAccessFile
+import java.io.InputStream
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
 
 data class DirectFileTransferUi(
     val transferId: String,
@@ -46,27 +58,54 @@ data class DirectFileTransferUi(
     val fileName: String,
     val sizeBytes: Long,
     val bytesTransferred: Long,
-    val status: String, // "connecting" | "transferring" | "verifying" | "completed" | "failed" | "rejected"
-    val savedPath: String? = null,
-    val errorMessage: String? = null,
+    val status: String, // "connecting" | "transferring" | "verifying" | "completed" | "failed" | "rejected" | "cancelled"
     val batchIndex: Int = 1,
     val batchTotal: Int = 1,
+    val viaLan: Boolean = false,
+    val savedPath: String? = null,
+    val errorMessage: String? = null,
 )
 
 /**
- * Pengirim file langsung antar perangkat via Cloudflare Relay (purpose = "file_only")
- * Mendukung pengiriman satu atau banyak file sekaligus secara berurutan (batch queue)
- * TANPA perlu membuka mode layar ataupun kamera!
+ * Pengirim file langsung 4-arah (PC <-> HP <-> PC <-> HP) hingga 10 GB:
+ * - Zero-copy streaming langsung dari Android ContentResolver URI (tidak menyalin ke cache!)
+ * - LAN Fast-Path otomatis jika di satu Wi-Fi (256 KB chunks, 4 MB sliding window), fallback ke Cloudflare Relay (128 KB chunks, 1 MB sliding window)
+ * - Sliding-Window Flow Control berbasis `file_progress` ACK penerima (anti stuck, anti checksum mismatch!)
+ * - Mendukung pembatalan real-time (`file_cancel`) yang otomatis membatalkan di perangkat tujuan!
  */
 object DirectFileTransferBus {
+    private const val MAX_FILE_SIZE_BYTES = 10L * 1024L * 1024L * 1024L // 10 GB
+    private const val LAN_CHUNK_SIZE = 256 * 1024
+    private const val RELAY_CHUNK_SIZE = 128 * 1024
+
     private val _activeModal = MutableStateFlow<DirectFileTransferUi?>(null)
     val activeModal: StateFlow<DirectFileTransferUi?> = _activeModal.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val httpClient = OkHttpClient.Builder()
+    private val relayHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+
+    private val lanHttpClient: OkHttpClient by lazy {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val ssl = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustAll), SecureRandom())
+        }
+        OkHttpClient.Builder()
+            .sslSocketFactory(ssl.socketFactory, trustAll)
+            .hostnameVerifier { _, _ -> true }
+            .connectTimeout(900, TimeUnit.MILLISECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    @Volatile private var activeCancelAction: (() -> Unit)? = null
+    private val batchCancelled = AtomicBoolean(false)
 
     fun emitUpdate(ui: DirectFileTransferUi) {
         _activeModal.value = ui
@@ -76,19 +115,100 @@ object DirectFileTransferBus {
         _activeModal.value = null
     }
 
-    fun sendFileToDevice(
+    fun cancelActiveTransfer() {
+        batchCancelled.set(true)
+        activeCancelAction?.invoke()
+        activeCancelAction = null
+    }
+
+    private fun isPrivateLanIp(ip: String?): Boolean {
+        if (ip.isNullOrBlank()) return false
+        return Regex("^(192\\.168\\.|10\\.|172\\.(1[6-9]|2\\d|3[0-1])\\.)").containsMatchIn(ip.trim())
+    }
+
+    private data class UriFileMeta(
+        val uri: Uri,
+        val name: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+    )
+
+    private fun resolveUriMeta(context: Context, uri: Uri): UriFileMeta? {
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        var name = "file_${System.currentTimeMillis()}"
+        var size = -1L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (nIdx >= 0) name = c.getString(nIdx) ?: name
+                    if (sIdx >= 0 && !c.isNull(sIdx)) size = c.getLong(sIdx)
+                }
+            }
+        }
+        if (size < 0L) {
+            size = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }.getOrDefault(-1L)
+        }
+        if (size < 0L) {
+            // Fallback hitung ukuran streaming bila provider tidak melaporkan SIZE
+            size = runCatching {
+                var total = 0L
+                val buf = ByteArray(131_072)
+                resolver.openInputStream(uri)?.use { inp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        total += n
+                    }
+                }
+                total
+            }.getOrDefault(0L)
+        }
+        return UriFileMeta(uri = uri, name = name, mimeType = mime, sizeBytes = size)
+    }
+
+    fun sendUrisToDevice(
+        context: Context,
         store: MoremtaStore,
         targetDeviceId9: String,
         targetDeviceName: String,
-        file: File,
-        mimeType: String = "application/octet-stream",
+        targetLastIp: String?,
+        targetPort: Int,
+        uris: List<Uri>,
     ) {
-        sendFilesToDevice(
-            store = store,
-            targetDeviceId9 = targetDeviceId9,
-            targetDeviceName = targetDeviceName,
-            files = listOf(file to mimeType),
-        )
+        val appCtx = context.applicationContext
+        val cleanId = targetDeviceId9.filter(Char::isDigit)
+        if (cleanId.length != 9 || uris.isEmpty()) return
+        batchCancelled.set(false)
+
+        scope.launch {
+            val totalFiles = uris.size
+            for ((idx, uri) in uris.withIndex()) {
+                if (batchCancelled.get()) break
+                val meta = resolveUriMeta(appCtx, uri) ?: continue
+                val batchIdx = idx + 1
+                val isLast = batchIdx == totalFiles
+                val ok = sendSingleStreamSuspend(
+                    store = store,
+                    targetDeviceId9 = cleanId,
+                    targetDeviceName = targetDeviceName,
+                    targetLastIp = targetLastIp,
+                    targetPort = targetPort,
+                    fileName = meta.name,
+                    mimeType = meta.mimeType,
+                    totalSize = meta.sizeBytes,
+                    openStream = { appCtx.contentResolver.openInputStream(meta.uri) },
+                    batchIndex = batchIdx,
+                    batchTotal = totalFiles,
+                    holdCompletedUntilLast = !isLast,
+                )
+                if (!ok) break
+            }
+        }
     }
 
     fun sendFilesToDevice(
@@ -96,44 +216,73 @@ object DirectFileTransferBus {
         targetDeviceId9: String,
         targetDeviceName: String,
         files: List<Pair<File, String>>,
+        targetLastIp: String? = null,
+        targetPort: Int = ProtocolConstants.DEFAULT_PORT,
     ) {
         val cleanId = targetDeviceId9.filter(Char::isDigit)
         if (cleanId.length != 9 || files.isEmpty()) return
-        val total = files.size
+        batchCancelled.set(false)
 
         scope.launch {
-            for (index in files.indices) {
-                val (file, mimeType) = files[index]
-                val isLast = index == files.lastIndex
-                val ok = sendSingleFileSuspending(
+            val totalFiles = files.size
+            for ((idx, pair) in files.withIndex()) {
+                if (batchCancelled.get()) break
+                val (file, mime) = pair
+                val batchIdx = idx + 1
+                val isLast = batchIdx == totalFiles
+                val ok = sendSingleStreamSuspend(
                     store = store,
-                    cleanId = cleanId,
+                    targetDeviceId9 = cleanId,
                     targetDeviceName = targetDeviceName,
-                    file = file,
-                    mimeType = mimeType,
-                    batchIndex = index + 1,
-                    batchTotal = total,
-                    isLast = isLast,
+                    targetLastIp = targetLastIp,
+                    targetPort = targetPort,
+                    fileName = file.name,
+                    mimeType = mime,
+                    totalSize = file.length(),
+                    openStream = { FileInputStream(file) },
+                    batchIndex = batchIdx,
+                    batchTotal = totalFiles,
+                    holdCompletedUntilLast = !isLast,
                 )
                 if (!ok) break
             }
         }
     }
 
-    private suspend fun sendSingleFileSuspending(
+    private suspend fun sendSingleStreamSuspend(
         store: MoremtaStore,
-        cleanId: String,
+        targetDeviceId9: String,
         targetDeviceName: String,
-        file: File,
+        targetLastIp: String?,
+        targetPort: Int,
+        fileName: String,
         mimeType: String,
+        totalSize: Long,
+        openStream: () -> InputStream?,
         batchIndex: Int,
         batchTotal: Int,
-        isLast: Boolean,
+        holdCompletedUntilLast: Boolean,
     ): Boolean {
         val transferUuid = UUID.randomUUID()
         val transferId = transferUuid.toString()
-        val totalSize = file.length()
-        val fileName = file.name
+
+        if (totalSize > MAX_FILE_SIZE_BYTES) {
+            emitUpdate(
+                DirectFileTransferUi(
+                    transferId = transferId,
+                    direction = "outgoing",
+                    peerName = targetDeviceName,
+                    fileName = fileName,
+                    sizeBytes = totalSize,
+                    bytesTransferred = 0L,
+                    status = "failed",
+                    batchIndex = batchIndex,
+                    batchTotal = batchTotal,
+                    errorMessage = "Ukuran file melebihi batas maksimal 10 GB.",
+                ),
+            )
+            return false
+        }
 
         emitUpdate(
             DirectFileTransferUi(
@@ -149,31 +298,116 @@ object DirectFileTransferBus {
             ),
         )
 
-        val sha256 = computeFileSha256(file)
+        // Streaming SHA-256 (buffer 256 KB, aman untuk file hingga 10 GB!)
+        val sha256 = computeStreamSha256(openStream) ?: run {
+            emitUpdate(
+                DirectFileTransferUi(
+                    transferId = transferId,
+                    direction = "outgoing",
+                    peerName = targetDeviceName,
+                    fileName = fileName,
+                    sizeBytes = totalSize,
+                    bytesTransferred = 0L,
+                    status = "failed",
+                    batchIndex = batchIndex,
+                    batchTotal = batchTotal,
+                    errorMessage = "Gagal membaca file dari penyimpanan HP.",
+                ),
+            )
+            return false
+        }
+
+        if (batchCancelled.get()) {
+            emitUpdate(
+                DirectFileTransferUi(
+                    transferId = transferId,
+                    direction = "outgoing",
+                    peerName = targetDeviceName,
+                    fileName = fileName,
+                    sizeBytes = totalSize,
+                    bytesTransferred = 0L,
+                    status = "cancelled",
+                    batchIndex = batchIndex,
+                    batchTotal = batchTotal,
+                    errorMessage = "Pengiriman dibatalkan.",
+                ),
+            )
+            return false
+        }
+
+        // Coba LAN Fast-Path terlebih dahulu bila target berada di satu jaringan lokal!
+        var viaLan = false
+        val wsUrl: String
+        val chosenClient: OkHttpClient
+        if (isPrivateLanIp(targetLastIp)) {
+            val lanReachable = runCatching {
+                java.net.Socket().use { s ->
+                    s.connect(java.net.InetSocketAddress(targetLastIp, targetPort), 750)
+                    true
+                }
+            }.getOrDefault(false)
+            if (lanReachable) {
+                viaLan = true
+                wsUrl = "wss://$targetLastIp:$targetPort/ws/control"
+                chosenClient = lanHttpClient
+            } else {
+                wsUrl = "${RelayHostClient.DEFAULT_RELAY_URL.trimEnd('/')}/ws/control?target=$targetDeviceId9"
+                chosenClient = relayHttpClient
+            }
+        } else {
+            wsUrl = "${RelayHostClient.DEFAULT_RELAY_URL.trimEnd('/')}/ws/control?target=$targetDeviceId9"
+            chosenClient = relayHttpClient
+        }
+
+        val chunkSize = if (viaLan) LAN_CHUNK_SIZE else RELAY_CHUNK_SIZE
+        val maxInFlight = if (viaLan) 4L * 1024 * 1024 else 1L * 1024 * 1024
+
         val persisted = store.state.value
-        val wsUrl = "${RelayHostClient.DEFAULT_RELAY_URL.trimEnd('/')}/ws/control?target=$cleanId"
-        val req = Request.Builder().url(wsUrl).build()
+        val resultDeferred = CompletableDeferred<Boolean>()
         val settled = AtomicBoolean(false)
         val sending = AtomicBoolean(false)
-        val doneSignal = CompletableDeferred<Boolean>()
-
+        val cancelled = AtomicBoolean(false)
+        val ackedBytes = AtomicLong(0L)
         var wsRef: WebSocket? = null
 
-        fun finish(ui: DirectFileTransferUi, ok: Boolean) {
+        fun finish(ok: Boolean, ui: DirectFileTransferUi) {
             if (settled.compareAndSet(false, true)) {
-                // Tahan status "completed" sampai file terakhir dalam batch selesai terkirim
-                val finalUi = if (ok && !isLast && ui.status == "completed") {
-                    ui.copy(status = "verifying")
-                } else {
-                    ui
-                }
-                emitUpdate(finalUi)
-                runCatching { wsRef?.close(1000, if (ok) "Done" else "Error") }
-                doneSignal.complete(ok)
+                activeCancelAction = null
+                emitUpdate(ui)
+                runCatching { wsRef?.close(1000, if (ok) "Done" else "Cancelled") }
+                resultDeferred.complete(ok)
             }
         }
 
-        wsRef = httpClient.newWebSocket(
+        activeCancelAction = {
+            if (!settled.get()) {
+                cancelled.set(true)
+                wsRef?.let { ws ->
+                    runCatching {
+                        sendEnv(ws, "file_cancel", ProtocolJson.encodeToJsonElement(FileCancelPayload(transferId, "USER_CANCELLED")))
+                    }
+                }
+                finish(
+                    false,
+                    DirectFileTransferUi(
+                        transferId = transferId,
+                        direction = "outgoing",
+                        peerName = targetDeviceName,
+                        fileName = fileName,
+                        sizeBytes = totalSize,
+                        bytesTransferred = ackedBytes.get(),
+                        status = "cancelled",
+                        batchIndex = batchIndex,
+                        batchTotal = batchTotal,
+                        viaLan = viaLan,
+                        errorMessage = "Pengiriman dibatalkan.",
+                    ),
+                )
+            }
+        }
+
+        val req = Request.Builder().url(wsUrl).build()
+        wsRef = chosenClient.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
@@ -183,7 +417,7 @@ object DirectFileTransferBus {
                         platform = "android",
                         appVersion = BuildConfig.VERSION_NAME,
                         connectMethod = "id",
-                        targetId = cleanId,
+                        targetId = targetDeviceId9,
                         clientNonce = CryptoUtils.generateRandomHex(16),
                         purpose = "file_only",
                     )
@@ -193,25 +427,90 @@ object DirectFileTransferBus {
                 override fun onMessage(ws: WebSocket, text: String) {
                     val env = runCatching { ProtocolJson.decodeFromString<MessageEnvelope>(text) }.getOrNull() ?: return
                     when (env.type) {
+                        "hello_ack" -> {
+                            val ack = runCatching { ProtocolJson.decodeFromJsonElement<HelloAckPayload>(env.payload) }.getOrNull()
+                            val remoteId = ack?.hostId?.filter(Char::isDigit).orEmpty()
+                            if (viaLan && remoteId.isNotEmpty() && remoteId != targetDeviceId9) {
+                                finish(
+                                    false,
+                                    DirectFileTransferUi(
+                                        transferId = transferId,
+                                        direction = "outgoing",
+                                        peerName = targetDeviceName,
+                                        fileName = fileName,
+                                        sizeBytes = totalSize,
+                                        bytesTransferred = 0L,
+                                        status = "failed",
+                                        batchIndex = batchIndex,
+                                        batchTotal = batchTotal,
+                                        errorMessage = "ID perangkat tujuan tidak cocok.",
+                                    ),
+                                )
+                            }
+                        }
+
                         "error" -> {
                             val msg = runCatching {
                                 ProtocolJson.decodeFromJsonElement<com.moremta.app.protocol.ErrorPayload>(env.payload).message
                             }.getOrDefault("Perangkat tujuan sedang offline.")
                             finish(
+                                false,
                                 DirectFileTransferUi(
                                     transferId = transferId,
                                     direction = "outgoing",
                                     peerName = targetDeviceName,
                                     fileName = fileName,
                                     sizeBytes = totalSize,
-                                    bytesTransferred = 0L,
+                                    bytesTransferred = ackedBytes.get(),
                                     status = "failed",
-                                    errorMessage = msg,
                                     batchIndex = batchIndex,
                                     batchTotal = batchTotal,
+                                    viaLan = viaLan,
+                                    errorMessage = msg,
                                 ),
-                                ok = false,
                             )
+                        }
+
+                        "file_cancel" -> {
+                            cancelled.set(true)
+                            finish(
+                                false,
+                                DirectFileTransferUi(
+                                    transferId = transferId,
+                                    direction = "outgoing",
+                                    peerName = targetDeviceName,
+                                    fileName = fileName,
+                                    sizeBytes = totalSize,
+                                    bytesTransferred = ackedBytes.get(),
+                                    status = "cancelled",
+                                    batchIndex = batchIndex,
+                                    batchTotal = batchTotal,
+                                    viaLan = viaLan,
+                                    errorMessage = "Pengiriman dibatalkan oleh perangkat tujuan.",
+                                ),
+                            )
+                        }
+
+                        "file_progress" -> {
+                            val prog = runCatching { ProtocolJson.decodeFromJsonElement<FileProgressPayload>(env.payload) }.getOrNull() ?: return
+                            if (prog.bytesReceived > ackedBytes.get()) {
+                                val clamped = prog.bytesReceived.coerceAtMost(totalSize)
+                                ackedBytes.set(clamped)
+                                emitUpdate(
+                                    DirectFileTransferUi(
+                                        transferId = transferId,
+                                        direction = "outgoing",
+                                        peerName = targetDeviceName,
+                                        fileName = fileName,
+                                        sizeBytes = totalSize,
+                                        bytesTransferred = clamped,
+                                        status = "transferring",
+                                        batchIndex = batchIndex,
+                                        batchTotal = batchTotal,
+                                        viaLan = viaLan,
+                                    ),
+                                )
+                            }
                         }
 
                         "auth_accept" -> {
@@ -221,13 +520,14 @@ object DirectFileTransferBus {
                                 mimeType = mimeType,
                                 sizeBytes = totalSize,
                                 sha256 = sha256,
-                                chunkSize = ProtocolConstants.FILE_CHUNK_SIZE,
+                                chunkSize = chunkSize,
                             )
                             sendEnv(ws, "file_offer", ProtocolJson.encodeToJsonElement(offer))
                         }
 
                         "file_reject" -> {
                             finish(
+                                false,
                                 DirectFileTransferUi(
                                     transferId = transferId,
                                     direction = "outgoing",
@@ -236,11 +536,11 @@ object DirectFileTransferBus {
                                     sizeBytes = totalSize,
                                     bytesTransferred = 0L,
                                     status = "rejected",
-                                    errorMessage = "Pengiriman file ditolak perangkat tujuan.",
                                     batchIndex = batchIndex,
                                     batchTotal = batchTotal,
+                                    viaLan = viaLan,
+                                    errorMessage = "Pengiriman file ditolak perangkat tujuan.",
                                 ),
-                                ok = false,
                             )
                         }
 
@@ -248,27 +548,39 @@ object DirectFileTransferBus {
                             if (!sending.compareAndSet(false, true)) return
                             val accept = runCatching { ProtocolJson.decodeFromJsonElement<FileAcceptPayload>(env.payload) }.getOrNull()
                             val startOffset = accept?.resumeOffset ?: 0L
+                            ackedBytes.set(startOffset)
                             scope.launch {
                                 try {
-                                    RandomAccessFile(file, "r").use { raf ->
-                                        raf.seek(startOffset)
-                                        val buf = ByteArray(ProtocolConstants.FILE_CHUNK_SIZE)
+                                    openStream()?.use { inp ->
+                                        if (startOffset > 0L) inp.skip(startOffset)
+                                        val buf = ByteArray(chunkSize)
                                         var offset = startOffset
-                                        var lastEmit = 0L
                                         while (offset < totalSize) {
-                                            if (settled.get()) break
-                                            while (ws.queueSize() > 512 * 1024L && !settled.get()) {
+                                            if (cancelled.get() || settled.get()) break
+
+                                            // Sliding-Window Flow Control: tunggu ACK penerima agar tidak pernah drop chunk!
+                                            var waitedMs = 0L
+                                            while (offset - ackedBytes.get() >= maxInFlight && !cancelled.get() && !settled.get() && waitedMs < 1500L) {
+                                                delay(15L)
+                                                waitedMs += 15L
+                                            }
+                                            if (cancelled.get() || settled.get()) break
+
+                                            // Backpressure OkHttp outbound queue
+                                            while (ws.queueSize() > maxInFlight && !cancelled.get() && !settled.get()) {
                                                 delay(15L)
                                             }
-                                            val read = raf.read(buf)
+                                            if (cancelled.get() || settled.get()) break
+
+                                            val read = readFullyChunk(inp, buf)
                                             if (read <= 0) break
                                             val slice = if (read == buf.size) buf else buf.copyOf(read)
                                             val pkt = BinaryFrameCodec.encodeFileChunk(transferUuid, offset, slice)
                                             ws.send(pkt.toByteString())
                                             offset += read
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastEmit >= 80L || offset >= totalSize) {
-                                                lastEmit = now
+
+                                            if (ackedBytes.get() == 0L && totalSize > 0L) {
+                                                val soft = minOf((totalSize * 95L) / 100L, offset)
                                                 emitUpdate(
                                                     DirectFileTransferUi(
                                                         transferId = transferId,
@@ -276,15 +588,25 @@ object DirectFileTransferBus {
                                                         peerName = targetDeviceName,
                                                         fileName = fileName,
                                                         sizeBytes = totalSize,
-                                                        bytesTransferred = offset,
+                                                        bytesTransferred = soft,
                                                         status = "transferring",
                                                         batchIndex = batchIndex,
                                                         batchTotal = batchTotal,
+                                                        viaLan = viaLan,
                                                     ),
                                                 )
                                             }
                                         }
+                                    } ?: throw IllegalStateException("Tidak dapat membuka file.")
+
+                                    if (cancelled.get() || settled.get()) return@launch
+
+                                    // Tunggu seluruh queue OkHttp terkirim bersih sebelum file_complete
+                                    while (ws.queueSize() > 0L && !cancelled.get() && !settled.get()) {
+                                        delay(20L)
                                     }
+                                    if (cancelled.get() || settled.get()) return@launch
+
                                     emitUpdate(
                                         DirectFileTransferUi(
                                             transferId = transferId,
@@ -292,41 +614,44 @@ object DirectFileTransferBus {
                                             peerName = targetDeviceName,
                                             fileName = fileName,
                                             sizeBytes = totalSize,
-                                            bytesTransferred = totalSize,
+                                            bytesTransferred = maxOf(ackedBytes.get(), (totalSize * 98L) / 100L),
                                             status = "verifying",
                                             batchIndex = batchIndex,
                                             batchTotal = batchTotal,
+                                            viaLan = viaLan,
                                         ),
                                     )
                                     sendEnv(
                                         ws,
                                         "file_complete",
-                                        ProtocolJson.encodeToJsonElement(
-                                            FileCompletePayload(transferId = transferId),
-                                        ),
+                                        ProtocolJson.encodeToJsonElement(FileCompletePayload(transferId = transferId)),
                                     )
                                 } catch (t: Throwable) {
-                                    finish(
-                                        DirectFileTransferUi(
-                                            transferId = transferId,
-                                            direction = "outgoing",
-                                            peerName = targetDeviceName,
-                                            fileName = fileName,
-                                            sizeBytes = totalSize,
-                                            bytesTransferred = 0L,
-                                            status = "failed",
-                                            errorMessage = t.message ?: "Gagal mengirim file.",
-                                            batchIndex = batchIndex,
-                                            batchTotal = batchTotal,
-                                        ),
-                                        ok = false,
-                                    )
+                                    if (!cancelled.get() && !settled.get()) {
+                                        finish(
+                                            false,
+                                            DirectFileTransferUi(
+                                                transferId = transferId,
+                                                direction = "outgoing",
+                                                peerName = targetDeviceName,
+                                                fileName = fileName,
+                                                sizeBytes = totalSize,
+                                                bytesTransferred = ackedBytes.get(),
+                                                status = "failed",
+                                                batchIndex = batchIndex,
+                                                batchTotal = batchTotal,
+                                                viaLan = viaLan,
+                                                errorMessage = t.message ?: "Gagal mengirim file.",
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         "file_complete" -> {
                             finish(
+                                true,
                                 DirectFileTransferUi(
                                     transferId = transferId,
                                     direction = "outgoing",
@@ -334,11 +659,11 @@ object DirectFileTransferBus {
                                     fileName = fileName,
                                     sizeBytes = totalSize,
                                     bytesTransferred = totalSize,
-                                    status = "completed",
+                                    status = if (holdCompletedUntilLast) "verifying" else "completed",
                                     batchIndex = batchIndex,
                                     batchTotal = batchTotal,
+                                    viaLan = viaLan,
                                 ),
-                                ok = true,
                             )
                         }
                     }
@@ -346,45 +671,57 @@ object DirectFileTransferBus {
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                     finish(
+                        false,
                         DirectFileTransferUi(
                             transferId = transferId,
                             direction = "outgoing",
                             peerName = targetDeviceName,
                             fileName = fileName,
                             sizeBytes = totalSize,
-                            bytesTransferred = 0L,
+                            bytesTransferred = ackedBytes.get(),
                             status = "failed",
-                            errorMessage = "Gagal terhubung ke server relay. Periksa koneksi internet.",
                             batchIndex = batchIndex,
                             batchTotal = batchTotal,
+                            viaLan = viaLan,
+                            errorMessage = "Gagal terhubung ke perangkat tujuan. Periksa koneksi internet.",
                         ),
-                        ok = false,
                     )
                 }
 
                 override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                     if (!settled.get()) {
                         finish(
+                            false,
                             DirectFileTransferUi(
                                 transferId = transferId,
                                 direction = "outgoing",
                                 peerName = targetDeviceName,
                                 fileName = fileName,
                                 sizeBytes = totalSize,
-                                bytesTransferred = 0L,
+                                bytesTransferred = ackedBytes.get(),
                                 status = "failed",
-                                errorMessage = "Koneksi terputus sebelum file selesai dikirim.",
                                 batchIndex = batchIndex,
                                 batchTotal = batchTotal,
+                                viaLan = viaLan,
+                                errorMessage = "Koneksi terputus sebelum file selesai dikirim.",
                             ),
-                            ok = false,
                         )
                     }
                 }
             },
         )
 
-        return doneSignal.await()
+        return withTimeoutOrNull(4L * 60 * 60 * 1000L) { resultDeferred.await() } ?: false
+    }
+
+    private fun readFullyChunk(inp: InputStream, buf: ByteArray): Int {
+        var total = 0
+        while (total < buf.size) {
+            val n = inp.read(buf, total, buf.size - total)
+            if (n <= 0) break
+            total += n
+        }
+        return total
     }
 
     private fun sendEnv(ws: WebSocket, type: String, payload: JsonElement) {
@@ -396,16 +733,19 @@ object DirectFileTransferBus {
         ws.send(ProtocolJson.encodeToString(env))
     }
 
-    private fun computeFileSha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(65_536)
-        FileInputStream(file).use { fis ->
-            while (true) {
-                val n = fis.read(buf)
-                if (n <= 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+    private fun computeStreamSha256(openStream: () -> InputStream?): String? {
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(256 * 1024)
+            openStream()?.use { inp ->
+                while (true) {
+                    if (batchCancelled.get()) return null
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            } ?: return null
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
     }
 }

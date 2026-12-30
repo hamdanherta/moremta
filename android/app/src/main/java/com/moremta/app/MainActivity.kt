@@ -368,19 +368,16 @@ private fun MoremtaMainApp(
         val target = pendingFileTarget
         pendingFileTarget = null
         if (uris.isNotEmpty() && target != null) {
-            fileCopyScope.launch {
-                val copiedFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    uris.mapNotNull { uri -> copyUriToTempFile(context, uri) }
-                }
-                if (copiedFiles.isNotEmpty()) {
-                    DirectFileTransferBus.sendFilesToDevice(
-                        store = store,
-                        targetDeviceId9 = target.deviceId9,
-                        targetDeviceName = target.name,
-                        files = copiedFiles,
-                    )
-                }
-            }
+            // Streaming langsung dari URI (zero-copy ke cache, mendukung file hingga 10 GB!)
+            DirectFileTransferBus.sendUrisToDevice(
+                context = context,
+                store = store,
+                targetDeviceId9 = target.deviceId9,
+                targetDeviceName = target.name,
+                targetLastIp = target.lastIp,
+                targetPort = target.port,
+                uris = uris,
+            )
         }
     }
 
@@ -480,7 +477,8 @@ private fun MoremtaMainApp(
     // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG
     directFileModal?.let { modal ->
         val isDone = modal.status == "completed"
-        val isErr = modal.status == "failed" || modal.status == "rejected"
+        val isCancelled = modal.status == "cancelled"
+        val isErr = modal.status == "failed" || modal.status == "rejected" || isCancelled
         val pct = if (modal.sizeBytes > 0L) ((modal.bytesTransferred * 100L) / modal.sizeBytes).toInt().coerceIn(0, 100) else 0
         AlertDialog(
             onDismissRequest = { if (isDone || isErr) DirectFileTransferBus.dismissModal() },
@@ -504,6 +502,7 @@ private fun MoremtaMainApp(
                         isDone && modal.direction == "incoming" -> "File Berhasil Diterima!"
                         isDone && modal.batchTotal > 1 -> "${modal.batchTotal} File Berhasil Dikirim!"
                         isDone -> "File Berhasil Dikirim!"
+                        isCancelled -> "Pengiriman Dibatalkan"
                         isErr -> "Pengiriman File Gagal$batchSuffix"
                         modal.direction == "incoming" -> "Menerima File..."
                         else -> "Mengirim File$batchSuffix..."
@@ -562,7 +561,16 @@ private fun MoremtaMainApp(
                 }
             },
             confirmButton = {
-                if (isDone && modal.direction == "incoming") {
+                if (!isDone && !isErr && modal.direction == "outgoing") {
+                    Button(
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White,
+                        ),
+                        onClick = { DirectFileTransferBus.cancelActiveTransfer() },
+                    ) { Text("Batalkan") }
+                } else if (isDone && modal.direction == "incoming") {
                     Button(
                         shape = RoundedCornerShape(999.dp),
                         onClick = {
