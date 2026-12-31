@@ -536,14 +536,47 @@ private fun MoremtaMainApp(
         )
     }
 
-    // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE LIST)
+    // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE PARALEL)
     directFileModal?.let { modal ->
+        // Feedback bersih di perangkat PENERIMA saat pengirim membatalkan transfer
+        if (modal.direction == "incoming" && modal.status == "cancelled") {
+            AlertDialog(
+                onDismissRequest = { DirectFileTransferBus.dismissModal() },
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(24.dp),
+                icon = {
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                },
+                title = {
+                    Text("Pengiriman Dibatalkan", fontWeight = FontWeight.Bold)
+                },
+                text = {
+                    Text(
+                        "Pengiriman file dari ${modal.peerName} dibatalkan oleh pengirim.",
+                        fontSize = 13.5.sp,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        shape = RoundedCornerShape(999.dp),
+                        onClick = { DirectFileTransferBus.dismissModal() },
+                    ) {
+                        Text("Oke", fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+            return@let
+        }
+
         val rows = if (directFileList.isNotEmpty()) directFileList else listOf(modal)
         val totalCount = maxOf(rows.size, modal.batchTotal)
         val completedCount = rows.count { it.status == "completed" }
-        val isCancelled = modal.status == "cancelled"
-        val isErr = modal.status == "failed" || modal.status == "rejected" || isCancelled
-        val isDone = !isErr && completedCount >= totalCount && modal.status == "completed"
+        val isErr = rows.any { it.status == "failed" || it.status == "rejected" }
+        val isDone = !isErr && rows.isNotEmpty() && completedCount >= totalCount && rows.all { it.status == "completed" }
         AlertDialog(
             onDismissRequest = { if (isDone || isErr) DirectFileTransferBus.dismissModal() },
             properties = androidx.compose.ui.window.DialogProperties(
@@ -564,7 +597,6 @@ private fun MoremtaMainApp(
                     text = when {
                         isDone && modal.direction == "incoming" -> "${if (totalCount > 1) "$totalCount " else ""}File Berhasil Diterima!"
                         isDone -> "${if (totalCount > 1) "$totalCount " else ""}File Berhasil Dikirim!"
-                        isCancelled -> "Pengiriman Dibatalkan"
                         isErr -> "Pengiriman File Gagal"
                         modal.direction == "incoming" -> "Menerima $totalCount File ($completedCount/$totalCount)"
                         else -> "Mengirim $totalCount File ($completedCount/$totalCount)"
@@ -692,7 +724,10 @@ private fun MoremtaMainApp(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = Color.White,
                         ),
-                        onClick = { DirectFileTransferBus.cancelActiveTransfer() },
+                        onClick = {
+                            DirectFileTransferBus.cancelActiveTransfer()
+                            Toast.makeText(context, "Pengiriman file dibatalkan.", Toast.LENGTH_SHORT).show()
+                        },
                     ) { Text("Batalkan") }
                 } else if (isDone && modal.direction == "incoming") {
                     Button(

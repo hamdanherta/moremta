@@ -642,9 +642,12 @@ export default function App() {
       );
     });
     const offDirectFile = api.onDirectFileUpdate((u) => {
+      // Pengirim sudah langsung menutup modal & menampilkan feedback saat klik Batalkan
+      if (u.direction === 'outgoing' && u.status === 'cancelled') {
+        return;
+      }
       setDirectFileModal(u);
       setDirectFileList((prev) => {
-        // Jika incoming baru dan list sebelumnya dari batch selesai/outgoing, mulai list baru
         const base =
           prev.length > 0 && prev[0].direction !== u.direction
             ? []
@@ -3040,8 +3043,41 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE LIST) */}
+      {/* MODAL: PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE PARALEL) */}
       {directFileModal && (() => {
+        // Feedback bersih di perangkat PENERIMA saat pengirim membatalkan transfer
+        if (directFileModal.direction === 'incoming' && directFileModal.status === 'cancelled') {
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+              <div className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-500">
+                    <AlertCircle className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <h2 className="text-[16px] font-bold text-[var(--ink-primary)]">
+                    Pengiriman Dibatalkan
+                  </h2>
+                </div>
+                <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+                  Pengiriman file dari <span className="font-semibold text-[var(--ink-primary)]">{directFileModal.peerName}</span> dibatalkan oleh pengirim.
+                </p>
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectFileModal(null);
+                      setDirectFileList([]);
+                    }}
+                    className="btn-capsule-primary px-6 py-2 text-[12.5px] font-semibold"
+                  >
+                    Oke
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
         const rows = directFileList.length > 0
           ? directFileList
           : [{
@@ -3055,11 +3091,9 @@ export default function App() {
             }];
         const completedCount = rows.filter((r) => r.status === 'completed').length;
         const totalCount = Math.max(rows.length, directFileModal.batchTotal ?? 1);
-        const isFinished =
-          directFileModal.status === 'completed' ||
-          directFileModal.status === 'failed' ||
-          directFileModal.status === 'rejected' ||
-          directFileModal.status === 'cancelled';
+        const allCompleted = rows.length > 0 && completedCount >= totalCount && rows.every((r) => r.status === 'completed');
+        const hasError = rows.some((r) => r.status === 'failed' || r.status === 'rejected');
+        const isFinished = allCompleted || hasError;
 
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
@@ -3067,17 +3101,15 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
-                  {directFileModal.status === 'completed'
+                  {allCompleted
                     ? directFileModal.direction === 'incoming'
                       ? `${totalCount > 1 ? `${totalCount} ` : ''}File Berhasil Diterima!`
                       : `${totalCount > 1 ? `${totalCount} ` : ''}File Berhasil Dikirim!`
-                    : directFileModal.status === 'cancelled'
-                      ? 'Pengiriman Dibatalkan'
-                      : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
-                        ? 'Pengiriman File Gagal'
-                        : directFileModal.direction === 'incoming'
-                          ? `Menerima ${totalCount} File dari ${directFileModal.peerName}`
-                          : `Mengirim ${totalCount} File ke ${directFileModal.peerName}`}
+                    : hasError
+                      ? 'Pengiriman File Gagal'
+                      : directFileModal.direction === 'incoming'
+                        ? `Menerima ${totalCount} File dari ${directFileModal.peerName}`
+                        : `Mengirim ${totalCount} File ke ${directFileModal.peerName}`}
                 </h2>
                 <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
                   {completedCount} dari {totalCount} file selesai • Total sesi: {transferStats.sent} dikirim, {transferStats.received} diterima
@@ -3163,7 +3195,12 @@ export default function App() {
               <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={() => api?.cancelDirectFile()}
+                  onClick={() => {
+                    api?.cancelDirectFile();
+                    setDirectFileModal(null);
+                    setDirectFileList([]);
+                    showToast('Pengiriman file dibatalkan.');
+                  }}
                   className="rounded-full bg-red-600 px-5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-red-700 active:scale-95"
                 >
                   Batalkan Pengiriman
@@ -3173,7 +3210,7 @@ export default function App() {
 
             {isFinished && (
               <div className="flex justify-end gap-2">
-                {directFileModal.status === 'completed' && directFileModal.direction === 'incoming' && (
+                {allCompleted && directFileModal.direction === 'incoming' && (
                   <button
                     type="button"
                     onClick={() => api?.openDownloadDir()}

@@ -6,14 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import { parseQrUri } from './crypto';
-import { cancelActiveDirectTransfer, sendFileDirectViaRelay } from './directFileSender';
+import { cancelActiveDirectTransfer, sendFilesDirectBatchViaRelay } from './directFileSender';
 import { getPrimaryLocalIpv4, WindowsLanDiscovery } from './discovery';
 import { WindowsStore } from './store';
 import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '4.7.1';
+const APP_VERSION = '4.7.2';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -223,19 +223,27 @@ function registerIpc() {
       const savedPath = await downloadReleaseAsset(payload.url, dir, payload.fileName, (percent, downloadedBytes, totalBytes) => {
         mainWindow?.webContents.send('moremta:update-download-progress', { percent, downloadedBytes, totalBytes });
       });
-      // Otomatis jalankan installer Moremta-Setup.exe lalu keluar dari versi lama agar terpasang bersih!
+      // Langsung jalankan installer Moremta-Setup.exe secara terlihat lalu keluar agar NSIS langsung menginstall & membuka versi baru!
       if (savedPath.toLowerCase().endsWith('.exe')) {
-        const esc = (p: string) => p.replace(/'/g, "''");
-        const script = `Start-Sleep -Milliseconds 1000; Start-Process -FilePath '${esc(savedPath)}'`;
-        const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', script], {
-          detached: true,
-          stdio: 'ignore',
-        });
-        child.unref();
+        let launched = false;
+        try {
+          const child = spawn(savedPath, [], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+          });
+          child.unref();
+          launched = true;
+        } catch {
+          // fallback via shell.openPath
+        }
+        if (!launched) {
+          await shell.openPath(savedPath);
+        }
         setTimeout(() => {
           isQuitting = true;
-          app.quit();
-        }, 350);
+          app.exit(0);
+        }, 500);
       } else {
         shell.showItemInFolder(savedPath);
       }
@@ -393,8 +401,8 @@ function registerIpc() {
     const st = store.getState();
     const saved = st.savedDevices.find((d) => d.deviceId9 === payload.deviceId9.replace(/\D/g, ''));
     const total = res.filePaths.length;
-    // Kirim daftar lengkap semua file ke UI agar tampil berbaris dengan progress masing-masing!
-    const batchItems = res.filePaths.map((fp, idx) => {
+    // Kirim daftar lengkap semua file ke UI agar langsung tampil berbaris & berjalan paralel!
+    const batchFiles = res.filePaths.map((fp, idx) => {
       let sz = 0;
       try {
         sz = fs.statSync(fp).size;
@@ -404,47 +412,27 @@ function registerIpc() {
       return {
         fileName: path.basename(fp),
         sizeBytes: sz,
-        bytesTransferred: 0,
-        status: idx === 0 ? 'connecting' : 'queued',
-        batchIndex: idx + 1,
-        batchTotal: total,
+        index: idx + 1,
       };
     });
     mainWindow?.webContents.send('moremta:direct-file-batch', {
       direction: 'outgoing',
       peerName: payload.deviceName,
-      items: batchItems,
+      files: batchFiles,
     });
-    for (let i = 0; i < total; i++) {
-      const fp = res.filePaths[i];
-      const isLast = i === total - 1;
-      const result = await sendFileDirectViaRelay({
-        targetDeviceId9: payload.deviceId9,
-        targetDeviceName: payload.deviceName,
-        targetLastIp: saved?.lastIp || null,
-        targetPort: saved?.port || 47800,
-        senderClientId: st.clientId,
-        senderName: st.settings.deviceName || os.hostname() || 'Windows PC',
-        filePath: fp,
-        batchIndex: i + 1,
-        batchTotal: total,
-        onUpdate: (u) => {
-          // Tahan status 'completed' sampai file terakhir dalam antrean selesai terkirim
-          if (!isLast && u.status === 'completed') {
-            mainWindow?.webContents.send('moremta:direct-file-update', {
-              ...u,
-              status: 'verifying',
-            });
-            return;
-          }
-          mainWindow?.webContents.send('moremta:direct-file-update', u);
-        },
-      });
-      if (!result.ok) {
-        return { ok: false, error: result.error, count: i };
-      }
-    }
-    return { ok: true, count: total };
+    const result = await sendFilesDirectBatchViaRelay({
+      targetDeviceId9: payload.deviceId9,
+      targetDeviceName: payload.deviceName,
+      targetLastIp: saved?.lastIp || null,
+      targetPort: saved?.port || 47800,
+      senderClientId: st.clientId,
+      senderName: st.settings.deviceName || os.hostname() || 'Windows PC',
+      filePaths: res.filePaths,
+      onUpdate: (u) => {
+        mainWindow?.webContents.send('moremta:direct-file-update', u);
+      },
+    });
+    return { ok: result.ok, error: result.error, count: result.count ?? total };
   });
 
   ipcMain.handle('moremta:respond-file-offer', (_e, payload: { transferId: string; accept: boolean }) => {
