@@ -13,8 +13,8 @@ android {
         applicationId = "com.moremta.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 34
-        versionName = "4.6.0"
+        versionCode = 35
+        versionName = "4.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -4,7 +4,7 @@ import os from 'node:os';
 contextBridge.exposeInMainWorld('moremtaDesktop', {
   deviceName: os.hostname() || 'Windows PC',
   platform: process.platform,
-  appVersion: '4.6.0',
+  appVersion: '4.7.0',
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   getState: () => ipcRenderer.invoke('moremta:get-state'),
@@ -117,5 +117,10 @@ contextBridge.exposeInMainWorld('moremtaDesktop', {
     const handler = (_e: unknown, update: unknown) => cb(update);
     ipcRenderer.on('moremta:direct-file-update', handler);
     return () => ipcRenderer.removeListener('moremta:direct-file-update', handler);
+  },
+  onDirectFileBatch: (cb: (batch: unknown) => void) => {
+    const handler = (_e: unknown, batch: unknown) => cb(batch);
+    ipcRenderer.on('moremta:direct-file-batch', handler);
+    return () => ipcRenderer.removeListener('moremta:direct-file-batch', handler);
   },
 });

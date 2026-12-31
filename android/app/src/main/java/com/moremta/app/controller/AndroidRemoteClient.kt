@@ -453,6 +453,11 @@ class AndroidRemoteClient(private val store: MoremtaStore) {
         sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "lock_device")))
     }
 
+    fun ringRemoteDevice() {
+        if (_state.value.status != ControllerConnStatus.CONNECTED) return
+        sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "ring_device")))
+    }
+
     fun requestRemoteLocation() {
         if (_state.value.status != ControllerConnStatus.CONNECTED) return
         sendJson("video_control", ProtocolJson.encodeToJsonElement(VideoControlPayload(action = "request_location")))

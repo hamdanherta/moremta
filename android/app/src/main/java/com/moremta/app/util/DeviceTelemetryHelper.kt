@@ -9,6 +9,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.CancellationSignal
@@ -91,6 +95,47 @@ object DeviceTelemetryHelper {
     fun isDeviceAdminActive(context: Context): Boolean {
         val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return false
         return dpm.isAdminActive(MoremtaDeviceAdminReceiver.componentName(context))
+    }
+
+    @Volatile private var activeRingtone: Ringtone? = null
+
+    fun ringDevice(context: Context) {
+        val appCtx = context.applicationContext
+        val mainHandler = Handler(Looper.getMainLooper())
+        mainHandler.post {
+            runCatching {
+                activeRingtone?.stop()
+                val am = appCtx.getSystemService(AudioManager::class.java)
+                val prevVol = am?.getStreamVolume(AudioManager.STREAM_ALARM) ?: -1
+                val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: -1
+                if (am != null && maxVol > 0) {
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0) }
+                }
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val ringtone = RingtoneManager.getRingtone(appCtx, uri)
+                if (ringtone != null) {
+                    ringtone.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    activeRingtone = ringtone
+                    ringtone.play()
+                    mainHandler.postDelayed({
+                        runCatching {
+                            if (activeRingtone === ringtone) {
+                                ringtone.stop()
+                                activeRingtone = null
+                            }
+                            if (am != null && prevVol >= 0) {
+                                am.setStreamVolume(AudioManager.STREAM_ALARM, prevVol, 0)
+                            }
+                        }
+                    }, 6_000L)
+                }
+            }
+        }
     }
 
     fun lockDeviceNow(context: Context): Boolean {

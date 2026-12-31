@@ -1,10 +1,15 @@
 package com.moremta.app.server
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
 import com.moremta.app.BuildConfig
+import com.moremta.app.util.DeviceTelemetryHelper
 import com.moremta.app.capture.EncodedVideoConfig
 import com.moremta.app.data.MoremtaStore
 import com.moremta.app.protocol.AuthAcceptPayload
@@ -92,26 +97,75 @@ class RelayHostClient(
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var stopped = false
+    @Volatile private var lastPongMs: Long = 0L
     private val peerConnected = AtomicBoolean(false)
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     val hasActivePeer: Boolean
         get() = peerConnected.get() && webSocket != null
 
     fun start() {
         stopped = false
+        registerNetworkCallback()
         connectNow()
     }
 
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (stopped) return
+                // Jaringan berubah/pulih (Wi-Fi <-> 4G/5G): pastikan soket relay tidak setengah mati (zombie)
+                val stale = System.currentTimeMillis() - lastPongMs > 20_000L
+                if (webSocket == null || stale) {
+                    Log.i(TAG, "Jaringan pulih/berubah — menyambung ulang Cloudflare Relay...")
+                    forceReconnectNow()
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (stopped) return
+                // Biarkan OkHttp atau heartbeat mendeteksi putus bila tidak ada jaringan lain
+            }
+        }
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
+    }
+
+    private fun forceReconnectNow() {
+        heartbeatJob?.cancel()
+        reconnectJob?.cancel()
+        val oldWs = webSocket
+        webSocket = null
+        runCatching { oldWs?.cancel() }
+        if (!stopped) connectNow()
+    }
+
     fun ensureConnected() {
-        if (!stopped && webSocket == null) {
-            connectNow()
+        if (stopped) return
+        val stale = lastPongMs > 0L && (System.currentTimeMillis() - lastPongMs > 45_000L)
+        if (webSocket == null || stale) {
+            forceReconnectNow()
         }
     }
 
@@ -130,6 +184,7 @@ class RelayHostClient(
     fun stop() {
         stopped = true
         peerConnected.set(false)
+        unregisterNetworkCallback()
         heartbeatJob?.cancel()
         reconnectJob?.cancel()
         runCatching { webSocket?.close(1000, "Stopped") }
@@ -186,6 +241,7 @@ class RelayHostClient(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
+                    lastPongMs = System.currentTimeMillis()
                     Log.i(TAG, "Terhubung ke Cloudflare Relay sebagai Host ID $deviceId9")
                     startHeartbeat()
                 }
@@ -238,7 +294,13 @@ class RelayHostClient(
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             while (isActive && !stopped) {
-                delay(30_000L)
+                delay(18_000L)
+                val ws = webSocket ?: break
+                if (lastPongMs > 0L && System.currentTimeMillis() - lastPongMs > 45_000L) {
+                    Log.w(TAG, "Relay pong timeout >45s (zombie socket), menyambung ulang...")
+                    forceReconnectNow()
+                    break
+                }
                 sendEnvelope("relay_ping", JsonObject(emptyMap()))
             }
         }
@@ -247,7 +309,10 @@ class RelayHostClient(
     private fun handleRelayText(text: String) {
         val env = runCatching { ProtocolJson.decodeFromString<MessageEnvelope>(text) }.getOrNull() ?: return
         when (env.type) {
-            "relay_registered", "relay_pong" -> return
+            "relay_registered", "relay_pong" -> {
+                lastPongMs = System.currentTimeMillis()
+                return
+            }
 
             "relay_peer_connected" -> {
                 peerConnected.set(true)
@@ -455,6 +520,9 @@ class RelayHostClient(
                     "toggle_privacy_screen" -> {
                         callbacks.onTogglePrivacyScreen()
                         sendHostStateNow()
+                    }
+                    "ring_device" -> {
+                        DeviceTelemetryHelper.ringDevice(context)
                     }
                     "lock_device" -> {
                         val locked = callbacks.onLockDevice()

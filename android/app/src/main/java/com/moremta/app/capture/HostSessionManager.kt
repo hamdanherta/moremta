@@ -216,6 +216,9 @@ object HostSessionManager {
                         override fun isMicEnabled(): Boolean = cameraMicStreamer?.micEnabled ?: true
                         override fun getBatteryStatus(): Pair<Int, Boolean> = DeviceTelemetryHelper.getBatteryStatus(ctx)
                         override fun onLockDevice(): Boolean = DeviceTelemetryHelper.lockDeviceNow(ctx)
+                        override fun onRingDevice() {
+                            DeviceTelemetryHelper.ringDevice(ctx)
+                        }
                         override fun onRequestLocation(onResult: (LocationUpdatePayload?) -> Unit) {
                             DeviceTelemetryHelper.fetchAccurateLocation(ctx, onResult)
                         }

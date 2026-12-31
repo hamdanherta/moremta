@@ -105,6 +105,7 @@ interface HostServerCallbacks {
     fun isMicEnabled(): Boolean = true
     fun getBatteryStatus(): Pair<Int, Boolean> = -1 to false
     fun onLockDevice(): Boolean = false
+    fun onRingDevice() {}
     fun onRequestLocation(onResult: (LocationUpdatePayload?) -> Unit) { onResult(null) }
     fun onSwitchCamera(facing: String) {}
     fun onSetTorch(enabled: Boolean): Boolean = false
@@ -573,6 +574,9 @@ class HostWebSocketServer(
                     "toggle_privacy_screen" -> {
                         callbacks.onTogglePrivacyScreen()
                         sendHostStateNow(conn)
+                    }
+                    "ring_device" -> {
+                        callbacks.onRingDevice()
                     }
                     "lock_device" -> {
                         val locked = callbacks.onLockDevice()

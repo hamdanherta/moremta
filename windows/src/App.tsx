@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Battery,
   BatteryCharging,
+  BellRing,
   Briefcase,
   Camera,
   Eye,
@@ -331,6 +332,7 @@ interface MoremtaDesktopApi {
   onHostStatusUpdate: (cb: (status: HostServerStatus) => void) => () => void;
   onUpdateDownloadProgress: (cb: (progress: { percent: number; downloadedBytes: number; totalBytes: number }) => void) => () => void;
   onDirectFileUpdate: (cb: (update: DirectFileTransferUpdate) => void) => () => void;
+  onDirectFileBatch: (cb: (batch: { direction: 'outgoing' | 'incoming'; peerName: string; files: Array<{ fileName: string; sizeBytes: number; index: number }> }) => void) => () => void;
 }
 
 declare global {
@@ -475,6 +477,17 @@ export default function App() {
   const [mandatoryUpdate, setMandatoryUpdate] = useState<GitHubUpdateResult | null>(null);
   const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
   const [directFileModal, setDirectFileModal] = useState<DirectFileTransferUpdate | null>(null);
+  const [directFileList, setDirectFileList] = useState<Array<{
+    id: string;
+    fileName: string;
+    sizeBytes: number;
+    bytesTransferred: number;
+    status: 'waiting' | 'connecting' | 'transferring' | 'verifying' | 'completed' | 'failed' | 'rejected' | 'cancelled';
+    direction: 'outgoing' | 'incoming';
+    errorMessage?: string;
+  }>>([]);
+  const [transferStats, setTransferStats] = useState<{ sent: number; received: number }>({ sent: 0, received: 0 });
+  const countedTransferIdsRef = useRef<Set<string>>(new Set());
   const [session, setSession] = useState<SessionSnapshot>({
     status: 'idle',
     targetIp: '',
@@ -615,7 +628,56 @@ export default function App() {
     });
     const offHost = api.onHostStatusUpdate((hs) => setHostStatus(hs));
     const offUpd = api.onUpdateDownloadProgress((p) => setUpdateDownloadPct(p.percent));
-    const offDirectFile = api.onDirectFileUpdate((u) => setDirectFileModal(u));
+    const offDirectFileBatch = api.onDirectFileBatch((batch) => {
+      setDirectFileList(
+        batch.files.map((f) => ({
+          id: `batch-${f.index}-${f.fileName}`,
+          fileName: f.fileName,
+          sizeBytes: f.sizeBytes,
+          bytesTransferred: 0,
+          status: 'waiting',
+          direction: batch.direction,
+        })),
+      );
+    });
+    const offDirectFile = api.onDirectFileUpdate((u) => {
+      setDirectFileModal(u);
+      setDirectFileList((prev) => {
+        // Jika incoming baru dan list sebelumnya dari batch selesai/outgoing, mulai list baru
+        const base =
+          prev.length > 0 && prev[0].direction !== u.direction
+            ? []
+            : [...prev];
+        const idxById = base.findIndex((item) => item.id === u.transferId);
+        const idxByName =
+          idxById >= 0
+            ? idxById
+            : u.batchIndex && u.batchIndex >= 1 && u.batchIndex <= base.length
+              ? u.batchIndex - 1
+              : base.findIndex((item) => item.fileName === u.fileName && item.status !== 'completed');
+        const nextRow = {
+          id: u.transferId,
+          fileName: u.fileName,
+          sizeBytes: u.sizeBytes,
+          bytesTransferred: u.bytesTransferred,
+          status: u.status,
+          direction: u.direction,
+          errorMessage: u.errorMessage,
+        };
+        if (idxByName >= 0) {
+          base[idxByName] = nextRow;
+          return base;
+        }
+        return [...base, nextRow];
+      });
+      if (u.status === 'completed' && !countedTransferIdsRef.current.has(u.transferId)) {
+        countedTransferIdsRef.current.add(u.transferId);
+        setTransferStats((st) => ({
+          sent: st.sent + (u.direction === 'outgoing' ? 1 : 0),
+          received: st.received + (u.direction === 'incoming' ? 1 : 0),
+        }));
+      }
+    });
     const offDiscovery = () => {};
     // Cek pembaruan wajib otomatis saat aplikasi dibuka
     api.checkUpdate().then((res) => {
@@ -692,6 +754,7 @@ export default function App() {
       offHost();
       offUpd();
       offDirectFile();
+      offDirectFileBatch();
       offDiscovery();
       offAudio();
       offVideo();
@@ -1721,6 +1784,18 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        api?.sendVideoControl({ action: 'ring_device' });
+                        showToast(isEn ? 'Ringing target device...' : 'Membunyikan perangkat target...');
+                      }}
+                      title="Bunyikan alarm/nada dering di perangkat target"
+                      className="btn-capsule-outline flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                    >
+                      <BellRing className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{isEn ? 'Ring' : 'Bunyikan'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         api?.sendVideoControl({ action: 'lock_device' });
                         showToast(isEn ? 'Lock command sent.' : 'Perintah kunci perangkat dikirim.');
                       }}
@@ -1899,6 +1974,14 @@ export default function App() {
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-muted)]">
                     Kirim satu atau banyak file sekaligus antar PC &amp; HP tanpa harus membuka mode layar atau kamera.
                   </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px] font-semibold">
+                    <span className="tabular-nums rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[var(--accent)]">
+                      Dikirim: {transferStats.sent} file
+                    </span>
+                    <span className="tabular-nums rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-500">
+                      Diterima: {transferStats.received} file
+                    </span>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -2907,103 +2990,138 @@ export default function App() {
         </div>
       )}
 
-      {/* MODAL: PROGRESS & SELESAI TRANSFER FILE LANGSUNG */}
-      {directFileModal && (
+      {/* MODAL: PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE LIST) */}
+      {directFileModal && (() => {
+        const rows = directFileList.length > 0
+          ? directFileList
+          : [{
+              id: directFileModal.transferId,
+              fileName: directFileModal.fileName,
+              sizeBytes: directFileModal.sizeBytes,
+              bytesTransferred: directFileModal.bytesTransferred,
+              status: directFileModal.status,
+              direction: directFileModal.direction,
+              errorMessage: directFileModal.errorMessage,
+            }];
+        const completedCount = rows.filter((r) => r.status === 'completed').length;
+        const totalCount = Math.max(rows.length, directFileModal.batchTotal ?? 1);
+        const isFinished =
+          directFileModal.status === 'completed' ||
+          directFileModal.status === 'failed' ||
+          directFileModal.status === 'rejected' ||
+          directFileModal.status === 'cancelled';
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
-          <div className="modal-enter workspace-panel w-full max-w-md space-y-4 p-6">
+          <div className="modal-enter workspace-panel w-full max-w-lg space-y-4 p-6">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
-                {directFileModal.status === 'completed'
-                  ? directFileModal.direction === 'incoming'
-                    ? 'File Berhasil Diterima!'
-                    : directFileModal.batchTotal && directFileModal.batchTotal > 1
-                      ? `${directFileModal.batchTotal} File Berhasil Dikirim!`
-                      : 'File Berhasil Dikirim!'
-                  : directFileModal.status === 'cancelled'
-                    ? 'Pengiriman Dibatalkan'
-                    : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
-                      ? 'Pengiriman File Gagal'
-                    : directFileModal.direction === 'incoming'
-                      ? `Menerima File dari ${directFileModal.peerName}`
-                      : `Mengirim File ke ${directFileModal.peerName}`}
-              </h2>
-              {directFileModal.batchTotal && directFileModal.batchTotal > 1 && (
-                <span className="tabular-nums shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent)]">
-                  File {directFileModal.batchIndex ?? 1} / {directFileModal.batchTotal}
-                </span>
-              )}
+              <div>
+                <h2 className="text-[17px] font-bold text-[var(--ink-primary)]">
+                  {directFileModal.status === 'completed'
+                    ? directFileModal.direction === 'incoming'
+                      ? `${totalCount > 1 ? `${totalCount} ` : ''}File Berhasil Diterima!`
+                      : `${totalCount > 1 ? `${totalCount} ` : ''}File Berhasil Dikirim!`
+                    : directFileModal.status === 'cancelled'
+                      ? 'Pengiriman Dibatalkan'
+                      : directFileModal.status === 'failed' || directFileModal.status === 'rejected'
+                        ? 'Pengiriman File Gagal'
+                        : directFileModal.direction === 'incoming'
+                          ? `Menerima ${totalCount} File dari ${directFileModal.peerName}`
+                          : `Mengirim ${totalCount} File ke ${directFileModal.peerName}`}
+                </h2>
+                <div className="tabular-nums mt-0.5 text-[12px] text-[var(--ink-muted)]">
+                  {completedCount} dari {totalCount} file selesai • Total sesi: {transferStats.sent} dikirim, {transferStats.received} diterima
+                </div>
+              </div>
+              <span className="tabular-nums shrink-0 rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11.5px] font-semibold text-[var(--accent)]">
+                {completedCount}/{totalCount}
+              </span>
             </div>
 
-            <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3.5">
-              <div className="truncate text-[14px] font-semibold text-[var(--ink-primary)]">
-                {directFileModal.fileName}
-              </div>
-              <div className="tabular-nums mt-1 font-mono text-[12px] text-[var(--ink-muted)]">
-                {formatBytes(directFileModal.bytesTransferred)} / {formatBytes(directFileModal.sizeBytes)}
-              </div>
-              {(directFileModal.status === 'connecting' ||
-                directFileModal.status === 'transferring' ||
-                directFileModal.status === 'verifying') && (
-                <div className="mt-3">
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--accent)] transition-all"
-                      style={{
-                        width: `${
-                          directFileModal.sizeBytes > 0
-                            ? Math.min(100, Math.round((directFileModal.bytesTransferred / directFileModal.sizeBytes) * 100))
-                            : 10
-                        }%`,
-                      }}
-                    />
-                  </div>
-                  <div className="mt-1.5 text-[12px] text-[var(--ink-muted)]">
-                    {directFileModal.status === 'connecting'
-                      ? 'Menghubungkan ke perangkat tujuan...'
-                      : directFileModal.status === 'verifying'
-                        ? 'Memverifikasi integritas file (SHA-256)...'
-                        : `Mengirim... ${
-                            directFileModal.sizeBytes > 0
-                              ? Math.min(100, Math.round((directFileModal.bytesTransferred / directFileModal.sizeBytes) * 100))
-                              : 0
-                          }%`}
-                  </div>
-                </div>
-              )}
-              {directFileModal.status === 'completed' && (
-                <div className="mt-2 text-[12.5px] font-semibold text-emerald-500">
-                  {directFileModal.batchTotal && directFileModal.batchTotal > 1
-                    ? `✓ Semua ${directFileModal.batchTotal} file selesai & terverifikasi aman.`
-                    : '✓ Transfer selesai & terverifikasi aman.'}
-                </div>
-              )}
-              {(directFileModal.status === 'failed' || directFileModal.status === 'rejected' || directFileModal.status === 'cancelled') && (
-                <div className="mt-2 flex items-center gap-2 text-[12.5px] font-medium text-[var(--danger)]">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{cleanErrorMessage(directFileModal.errorMessage || 'Pengiriman dibatalkan.')}</span>
-                </div>
-              )}
-            </div>
-
-            {directFileModal.direction === 'outgoing' &&
-              (directFileModal.status === 'connecting' ||
-                directFileModal.status === 'transferring' ||
-                directFileModal.status === 'verifying') && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => api?.cancelDirectFile()}
-                    className="rounded-full bg-red-600 px-5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-red-700 active:scale-95"
+            <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+              {rows.map((item, idx) => {
+                const pct =
+                  item.status === 'completed'
+                    ? 100
+                    : item.sizeBytes > 0
+                      ? Math.min(100, Math.round((item.bytesTransferred / item.sizeBytes) * 100))
+                      : item.status === 'waiting'
+                        ? 0
+                        : 10;
+                return (
+                  <div
+                    key={`${item.id}-${idx}`}
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3"
                   >
-                    Batalkan Pengiriman
-                  </button>
-                </div>
-              )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+                        {idx + 1}. {item.fileName}
+                      </div>
+                      <span
+                        className={`tabular-nums shrink-0 text-[11.5px] font-semibold ${
+                          item.status === 'completed'
+                            ? 'text-emerald-500'
+                            : item.status === 'failed' || item.status === 'rejected' || item.status === 'cancelled'
+                              ? 'text-[var(--danger)]'
+                              : item.status === 'waiting'
+                                ? 'text-[var(--ink-muted)]'
+                                : 'text-[var(--accent)]'
+                        }`}
+                      >
+                        {item.status === 'completed'
+                          ? '✓ Selesai'
+                          : item.status === 'waiting'
+                            ? 'Menunggu'
+                            : item.status === 'connecting'
+                              ? 'Menghubungkan...'
+                              : item.status === 'verifying'
+                                ? 'Verifikasi...'
+                                : item.status === 'cancelled'
+                                  ? 'Dibatalkan'
+                                  : item.status === 'failed' || item.status === 'rejected'
+                                    ? 'Gagal'
+                                    : `${pct}%`}
+                      </span>
+                    </div>
+                    <div className="tabular-nums mt-1 flex items-center justify-between font-mono text-[11px] text-[var(--ink-muted)]">
+                      <span>{formatBytes(item.bytesTransferred)} / {formatBytes(item.sizeBytes)}</span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--accent-soft)]">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          item.status === 'completed'
+                            ? 'bg-emerald-500'
+                            : item.status === 'failed' || item.status === 'rejected' || item.status === 'cancelled'
+                              ? 'bg-[var(--danger)]'
+                              : 'bg-[var(--accent)]'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    {(item.status === 'failed' || item.status === 'rejected' || item.status === 'cancelled') && item.errorMessage && (
+                      <div className="mt-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--danger)]">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{cleanErrorMessage(item.errorMessage)}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
 
-            {(directFileModal.status === 'completed' ||
-              directFileModal.status === 'failed' ||
-              directFileModal.status === 'rejected' ||
-              directFileModal.status === 'cancelled') && (
+            {directFileModal.direction === 'outgoing' && !isFinished && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => api?.cancelDirectFile()}
+                  className="rounded-full bg-red-600 px-5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-red-700 active:scale-95"
+                >
+                  Batalkan Pengiriman
+                </button>
+              </div>
+            )}
+
+            {isFinished && (
               <div className="flex justify-end gap-2">
                 {directFileModal.status === 'completed' && directFileModal.direction === 'incoming' && (
                   <button
@@ -3017,7 +3135,10 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  onClick={() => setDirectFileModal(null)}
+                  onClick={() => {
+                    setDirectFileModal(null);
+                    setDirectFileList([]);
+                  }}
                   className="btn-capsule-outline px-4 py-2 text-[12.5px] font-semibold"
                 >
                   Tutup
@@ -3026,7 +3147,8 @@ export default function App() {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* MODAL WAJIB UPDATE (BLOCKING — TIDAK BISA DIBUKA SEBELUM UPDATE!) */}
       {mandatoryUpdate && (

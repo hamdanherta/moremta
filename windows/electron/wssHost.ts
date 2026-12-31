@@ -73,6 +73,7 @@ export class WindowsWssHost {
   private relayWs: WebSocket | null = null;
   private relayReconnectTimer: NodeJS.Timeout | null = null;
   private relayPingTimer: NodeJS.Timeout | null = null;
+  private lastRelayPongMs = 0;
   private relayStopped = false;
   private activeClient: WebSocket | null = null;
   private captureTimer: NodeJS.Timeout | null = null;
@@ -214,13 +215,22 @@ export class WindowsWssHost {
       const rws = new WebSocket(url, { handshakeTimeout: 10000 });
       this.relayWs = rws;
       rws.on('open', () => {
+        this.lastRelayPongMs = Date.now();
         this.store.appendLog(`Windows Host terhubung ke Cloudflare Relay (ID ${myId})`);
         if (this.relayPingTimer) clearInterval(this.relayPingTimer);
         this.relayPingTimer = setInterval(() => {
-          if (rws.readyState === WebSocket.OPEN) {
-            this.sendJson(rws, 'relay_ping', {});
+          if (rws.readyState !== WebSocket.OPEN) return;
+          // Deteksi zombie socket (half-open setelah ganti Wi-Fi / bangun sleep) -> paksa reconnect!
+          if (Date.now() - this.lastRelayPongMs > 45_000) {
+            try {
+              rws.terminate();
+            } catch {
+              // ignore
+            }
+            return;
           }
-        }, 30_000);
+          this.sendJson(rws, 'relay_ping', {});
+        }, 18_000);
       });
       this.handleControlConnection(rws, 'Cloudflare Relay', true);
       const scheduleReconnect = () => {
@@ -401,8 +411,12 @@ export class WindowsWssHost {
       const p = env.payload || {};
       switch (env.type) {
         case 'relay_registered':
-        case 'relay_pong':
+        case 'relay_pong': {
+          this.lastRelayPongMs = Date.now();
+          break;
+        }
         case 'relay_peer_connected': {
+          this.lastRelayPongMs = Date.now();
           break;
         }
 
@@ -765,6 +779,10 @@ export class WindowsWssHost {
           } else if (action === 'toggle_privacy_screen') {
             this.setPrivacyScreen(!this.privacyScreenActive);
             this.sendMonitorsState(ws);
+          } else if (action === 'ring_device') {
+            // Bunyikan alarm keras di PC target (6x nada beep + system sound)
+            const psRing = `1..6 | ForEach-Object { [console]::beep(1400, 260); [System.Media.SystemSounds]::Exclamation.Play(); Start-Sleep -Milliseconds 140 }`;
+            execFile('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psRing], () => {});
           } else if (action === 'toggle_lock_input') {
             this.inputLocked = !this.inputLocked;
             this.inputInjector.setInputLocked(this.inputLocked);

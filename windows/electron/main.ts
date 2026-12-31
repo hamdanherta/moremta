@@ -13,7 +13,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '4.6.0';
+const APP_VERSION = '4.7.0';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -396,6 +396,28 @@ function registerIpc() {
     const st = store.getState();
     const saved = st.savedDevices.find((d) => d.deviceId9 === payload.deviceId9.replace(/\D/g, ''));
     const total = res.filePaths.length;
+    // Kirim daftar lengkap semua file ke UI agar tampil berbaris dengan progress masing-masing!
+    const batchItems = res.filePaths.map((fp, idx) => {
+      let sz = 0;
+      try {
+        sz = fs.statSync(fp).size;
+      } catch {
+        // ignore
+      }
+      return {
+        fileName: path.basename(fp),
+        sizeBytes: sz,
+        bytesTransferred: 0,
+        status: idx === 0 ? 'connecting' : 'queued',
+        batchIndex: idx + 1,
+        batchTotal: total,
+      };
+    });
+    mainWindow?.webContents.send('moremta:direct-file-batch', {
+      direction: 'outgoing',
+      peerName: payload.deviceName,
+      items: batchItems,
+    });
     for (let i = 0; i < total; i++) {
       const fp = res.filePaths[i];
       const isLast = i === total - 1;
@@ -699,8 +721,11 @@ app.whenReady().then(() => {
   registerIpc();
   createWindow(!START_HIDDEN);
   setupTray();
-  applyAutoStartSetting(true);
-  wssHost.start();
+  // Jalankan layanan host & auto-start async agar jendela tampil seketika tanpa delay!
+  setImmediate(() => {
+    applyAutoStartSetting(true);
+    wssHost.start();
+  });
   // Deteksi otomatis LAN (mDNS/UDP) dinonaktifkan sesuai mode murni ID 9 digit.
 
   app.on('activate', () => {

@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -96,6 +97,7 @@ import androidx.compose.material.icons.filled.PhonelinkLock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -359,6 +361,8 @@ private fun MoremtaMainApp(
     var mandatoryUpdate by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
     var pendingFileTarget by remember { mutableStateOf<SavedDevice?>(null) }
     val directFileModal by DirectFileTransferBus.activeModal.collectAsState()
+    val directFileList by DirectFileTransferBus.activeBatchList.collectAsState()
+    val transferStats by DirectFileTransferBus.transferStats.collectAsState()
 
     val fileCopyScope = rememberCoroutineScope()
 
@@ -474,12 +478,14 @@ private fun MoremtaMainApp(
         return
     }
 
-    // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG
+    // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE LIST)
     directFileModal?.let { modal ->
-        val isDone = modal.status == "completed"
+        val rows = if (directFileList.isNotEmpty()) directFileList else listOf(modal)
+        val totalCount = maxOf(rows.size, modal.batchTotal)
+        val completedCount = rows.count { it.status == "completed" }
         val isCancelled = modal.status == "cancelled"
         val isErr = modal.status == "failed" || modal.status == "rejected" || isCancelled
-        val pct = if (modal.sizeBytes > 0L) ((modal.bytesTransferred * 100L) / modal.sizeBytes).toInt().coerceIn(0, 100) else 0
+        val isDone = !isErr && completedCount >= totalCount && modal.status == "completed"
         AlertDialog(
             onDismissRequest = { if (isDone || isErr) DirectFileTransferBus.dismissModal() },
             properties = androidx.compose.ui.window.DialogProperties(
@@ -496,44 +502,112 @@ private fun MoremtaMainApp(
                 )
             },
             title = {
-                val batchSuffix = if (modal.batchTotal > 1) " (${modal.batchIndex}/${modal.batchTotal})" else ""
                 Text(
                     text = when {
-                        isDone && modal.direction == "incoming" -> "File Berhasil Diterima!"
-                        isDone && modal.batchTotal > 1 -> "${modal.batchTotal} File Berhasil Dikirim!"
-                        isDone -> "File Berhasil Dikirim!"
+                        isDone && modal.direction == "incoming" -> "${if (totalCount > 1) "$totalCount " else ""}File Berhasil Diterima!"
+                        isDone -> "${if (totalCount > 1) "$totalCount " else ""}File Berhasil Dikirim!"
                         isCancelled -> "Pengiriman Dibatalkan"
-                        isErr -> "Pengiriman File Gagal$batchSuffix"
-                        modal.direction == "incoming" -> "Menerima File..."
-                        else -> "Mengirim File$batchSuffix..."
+                        isErr -> "Pengiriman File Gagal"
+                        modal.direction == "incoming" -> "Menerima $totalCount File ($completedCount/$totalCount)"
+                        else -> "Mengirim $totalCount File ($completedCount/$totalCount)"
                     },
                     fontWeight = FontWeight.Bold,
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("${modal.fileName}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "${if (modal.direction == "incoming") "Dari" else "Ke"}: ${modal.peerName} • ${formatBytes(modal.bytesTransferred)} / ${formatBytes(modal.sizeBytes)}",
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
+                        "${if (modal.direction == "incoming") "Dari" else "Ke"}: ${modal.peerName} • Sesi: ${transferStats.first} dikirim, ${transferStats.second} diterima",
+                        fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (!isDone && !isErr) {
-                        LinearProgressIndicator(
-                            progress = { if (modal.status == "connecting") 0.1f else pct / 100f },
-                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(999.dp)),
-                        )
-                        Text(
-                            text = when (modal.status) {
-                                "connecting" -> "Menghubungkan ke ${modal.peerName}..."
-                                "verifying" -> "Memverifikasi integritas file (SHA-256)..."
-                                else -> "Progres: $pct%"
-                            },
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else if (isDone) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rows.forEachIndexed { idx, item ->
+                            val rowPct = when {
+                                item.status == "completed" -> 100
+                                item.sizeBytes > 0L -> ((item.bytesTransferred * 100L) / item.sizeBytes).toInt().coerceIn(0, 100)
+                                item.status == "waiting" -> 0
+                                else -> 10
+                            }
+                            val rowDone = item.status == "completed"
+                            val rowErr = item.status == "failed" || item.status == "rejected" || item.status == "cancelled"
+                            val rowStatusLabel = when (item.status) {
+                                "completed" -> "✓ Selesai"
+                                "waiting" -> "Menunggu"
+                                "connecting" -> "Menghubungkan..."
+                                "verifying" -> "Verifikasi..."
+                                "cancelled" -> "Dibatalkan"
+                                "failed", "rejected" -> "Gagal"
+                                else -> "$rowPct%"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "${idx + 1}. ${item.fileName}",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            rowStatusLabel,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = when {
+                                                rowDone -> Color(0xFF10B981)
+                                                rowErr -> MaterialTheme.colorScheme.error
+                                                item.status == "waiting" -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                else -> MaterialTheme.colorScheme.primary
+                                            },
+                                        )
+                                    }
+                                    Text(
+                                        "${formatBytes(item.bytesTransferred)} / ${formatBytes(item.sizeBytes)}",
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { rowPct / 100f },
+                                        color = when {
+                                            rowDone -> Color(0xFF10B981)
+                                            rowErr -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                                    )
+                                    if (rowErr && !item.errorMessage.isNullOrBlank()) {
+                                        Text(
+                                            text = cleanErrorMessage(item.errorMessage),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (isDone) {
                         val folderLabel = if (appState.settings.downloadTreeUri.isNotBlank()) {
                             "Penyimpanan Internal/${appState.settings.downloadSubfolder}"
                         } else {
@@ -542,20 +616,12 @@ private fun MoremtaMainApp(
                         Text(
                             text = if (modal.direction == "incoming") {
                                 "File tersimpan di folder $folderLabel."
-                            } else if (modal.batchTotal > 1) {
-                                "Semua ${modal.batchTotal} file berhasil terkirim & terverifikasi."
                             } else {
-                                "File berhasil terkirim & terverifikasi."
+                                "Semua $totalCount file berhasil terkirim & terverifikasi."
                             },
-                            fontSize = 12.5.sp,
+                            fontSize = 12.sp,
                             color = Color(0xFF10B981),
                             fontWeight = FontWeight.Medium,
-                        )
-                    } else if (isErr) {
-                        Text(
-                            text = cleanErrorMessage(modal.errorMessage ?: "Pengiriman gagal."),
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.error,
                         )
                     }
                 }
@@ -961,6 +1027,10 @@ private fun MoremtaMainApp(
                         onSetMicEnabled = { remoteClient.setMicEnabled(it) },
                         onSwitchCamera = { remoteClient.switchCamera(it) },
                         onToggleTorch = { remoteClient.toggleTorch() },
+                        onRingDevice = {
+                            remoteClient.ringRemoteDevice()
+                            Toast.makeText(context, "Membunyikan perangkat target...", Toast.LENGTH_SHORT).show()
+                        },
                         onLockDevice = {
                             remoteClient.lockRemoteDevice()
                             Toast.makeText(context, "Perintah kunci perangkat dikirim.", Toast.LENGTH_SHORT).show()
@@ -1373,6 +1443,7 @@ private fun ControllerMonochromeScreen(
     onSetMicEnabled: (Boolean) -> Unit,
     onSwitchCamera: (String) -> Unit,
     onToggleTorch: () -> Unit,
+    onRingDevice: () -> Unit,
     onLockDevice: () -> Unit,
     onRequestLocation: () -> Unit,
     onSendChat: (String) -> Unit,
@@ -2044,6 +2115,13 @@ private fun ControllerMonochromeScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
+                        IconButton(onClick = onRingDevice) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = "Bunyikan Perangkat",
+                                tint = Color(0xFF10B981),
+                            )
+                        }
                         IconButton(onClick = onLockDevice) {
                             Icon(
                                 Icons.Default.PhonelinkLock,
@@ -2087,6 +2165,13 @@ private fun ControllerMonochromeScreen(
                                 tint = MaterialTheme.colorScheme.primary,
                             )
                         }
+                        IconButton(onClick = onRingDevice) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = "Bunyikan Perangkat",
+                                tint = Color(0xFF10B981),
+                            )
+                        }
                         IconButton(onClick = onLockDevice) {
                             Icon(
                                 Icons.Default.PhonelinkLock,
@@ -2127,6 +2212,13 @@ private fun ControllerMonochromeScreen(
                                 Icons.Default.LocationOn,
                                 contentDescription = "Lokasi Perangkat",
                                 tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(onClick = onRingDevice) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = "Bunyikan Perangkat",
+                                tint = Color(0xFF10B981),
                             )
                         }
                         IconButton(onClick = onLockDevice) {
@@ -2308,6 +2400,34 @@ private fun FilesAndHistoryMonochromeScreen(
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        val stats by DirectFileTransferBus.transferStats.collectAsState()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            ) {
+                Text(
+                    "Dikirim: ${stats.first} file",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xFF10B981).copy(alpha = 0.14f),
+            ) {
+                Text(
+                    "Diterima: ${stats.second} file",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF10B981),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
 
         if (appState.savedDevices.isEmpty()) {
             TactileCard(modifier = Modifier.fillMaxWidth()) {

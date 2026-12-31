@@ -81,6 +81,14 @@ object DirectFileTransferBus {
     private val _activeModal = MutableStateFlow<DirectFileTransferUi?>(null)
     val activeModal: StateFlow<DirectFileTransferUi?> = _activeModal.asStateFlow()
 
+    private val _activeBatchList = MutableStateFlow<List<DirectFileTransferUi>>(emptyList())
+    val activeBatchList: StateFlow<List<DirectFileTransferUi>> = _activeBatchList.asStateFlow()
+
+    private val _transferStats = MutableStateFlow(0 to 0) // sent to received
+    val transferStats: StateFlow<Pair<Int, Int>> = _transferStats.asStateFlow()
+
+    private val countedTransferIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val relayHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -109,10 +117,30 @@ object DirectFileTransferBus {
 
     fun emitUpdate(ui: DirectFileTransferUi) {
         _activeModal.value = ui
+        val prev = _activeBatchList.value
+        val base = if (prev.isNotEmpty() && prev.first().direction != ui.direction) emptyList() else prev
+        val mutable = base.toMutableList()
+        val idxById = mutable.indexOfFirst { it.transferId == ui.transferId }
+        val targetIdx = when {
+            idxById >= 0 -> idxById
+            ui.batchIndex in 1..mutable.size && mutable[ui.batchIndex - 1].fileName == ui.fileName -> ui.batchIndex - 1
+            else -> mutable.indexOfFirst { it.fileName == ui.fileName && it.status != "completed" }
+        }
+        if (targetIdx >= 0) {
+            mutable[targetIdx] = ui
+        } else {
+            mutable.add(ui)
+        }
+        _activeBatchList.value = mutable
+        if (ui.status == "completed" && countedTransferIds.add(ui.transferId)) {
+            val (s, r) = _transferStats.value
+            _transferStats.value = if (ui.direction == "outgoing") (s + 1) to r else s to (r + 1)
+        }
     }
 
     fun dismissModal() {
         _activeModal.value = null
+        _activeBatchList.value = emptyList()
     }
 
     fun cancelActiveTransfer() {
@@ -186,10 +214,24 @@ object DirectFileTransferBus {
         batchCancelled.set(false)
 
         scope.launch {
-            val totalFiles = uris.size
-            for ((idx, uri) in uris.withIndex()) {
+            val metas = uris.mapNotNull { resolveUriMeta(appCtx, it) }
+            if (metas.isEmpty()) return@launch
+            val totalFiles = metas.size
+            _activeBatchList.value = metas.mapIndexed { idx, meta ->
+                DirectFileTransferUi(
+                    transferId = "queued-${idx + 1}-${meta.name}",
+                    direction = "outgoing",
+                    peerName = targetDeviceName,
+                    fileName = meta.name,
+                    sizeBytes = meta.sizeBytes,
+                    bytesTransferred = 0L,
+                    status = "waiting",
+                    batchIndex = idx + 1,
+                    batchTotal = totalFiles,
+                )
+            }
+            for ((idx, meta) in metas.withIndex()) {
                 if (batchCancelled.get()) break
-                val meta = resolveUriMeta(appCtx, uri) ?: continue
                 val batchIdx = idx + 1
                 val isLast = batchIdx == totalFiles
                 val ok = sendSingleStreamSuspend(
@@ -659,7 +701,7 @@ object DirectFileTransferBus {
                                     fileName = fileName,
                                     sizeBytes = totalSize,
                                     bytesTransferred = totalSize,
-                                    status = if (holdCompletedUntilLast) "verifying" else "completed",
+                                    status = "completed",
                                     batchIndex = batchIndex,
                                     batchTotal = batchTotal,
                                     viaLan = viaLan,
