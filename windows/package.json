@@ -1,6 +1,6 @@
 {
   "name": "moremta-windows",
-  "version": "4.7.0",
+  "version": "4.7.1",
   "private": true,
   "description": "Moremta Windows Controller (Electron + React + TypeScript + WebCodecs)",
   "main": "dist-electron/main.cjs",
@@ -9,8 +9,8 @@
     "dev:vite": "vite --port 5173 --strictPort",
     "dev": "npm run build:electron && concurrently -k \"npm run dev:vite\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "build": "tsc --noEmit && vite build && npm run build:electron",
-    "dist:portable": "npm run build && electron-builder --win portable",
-    "dist:all": "npm run build && electron-builder --win portable nsis",
+    "dist:setup": "npm run build && electron-builder --win nsis",
+    "dist:all": "npm run build && electron-builder --win nsis",
     "start": "npm run build && electron .",
     "test": "vitest run"
   },
@@ -30,16 +30,13 @@
       "icon": "build/icon.ico",
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
         }
       ],
-      "artifactName": "Moremta.exe"
-    },
-    "portable": {
-      "artifactName": "Moremta.exe"
+      "artifactName": "Moremta-Setup.exe"
     },
     "nsis": {
       "oneClick": true,

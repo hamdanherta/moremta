@@ -360,6 +360,7 @@ private fun MoremtaMainApp(
     var isRefreshingOnline by remember { mutableStateOf(false) }
     var mandatoryUpdate by remember { mutableStateOf<AndroidUpdateInfo?>(null) }
     var pendingFileTarget by remember { mutableStateOf<SavedDevice?>(null) }
+    var pendingDeleteDevice by remember { mutableStateOf<SavedDevice?>(null) }
     val directFileModal by DirectFileTransferBus.activeModal.collectAsState()
     val directFileList by DirectFileTransferBus.activeBatchList.collectAsState()
     val transferStats by DirectFileTransferBus.transferStats.collectAsState()
@@ -476,6 +477,63 @@ private fun MoremtaMainApp(
             },
         )
         return
+    }
+
+    // MODAL KONFIRMASI HAPUS PERANGKAT TERSIMPAN
+    pendingDeleteDevice?.let { dev ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteDevice = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            icon = {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = {
+                Text(
+                    if (isEn) "Delete Saved Device?" else "Hapus Perangkat Tersimpan?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Text(
+                    if (isEn) {
+                        "Are you sure you want to remove \"${dev.name}\" from your saved devices?"
+                    } else {
+                        "Apakah Anda yakin ingin menghapus \"${dev.name}\" dari daftar perangkat tersimpan? Anda dapat menambahkannya kembali kapan saja lewat ID 9 digit."
+                    },
+                    fontSize = 13.5.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White,
+                    ),
+                    onClick = {
+                        store.deleteSavedDevice(dev.deviceId9)
+                        pendingDeleteDevice = null
+                        Toast.makeText(
+                            context,
+                            if (isEn) "\"${dev.name}\" removed." else "\"${dev.name}\" dihapus.",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                ) {
+                    Text(if (isEn) "Delete" else "Hapus", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteDevice = null }) {
+                    Text(if (isEn) "Cancel" else "Batal")
+                }
+            },
+        )
     }
 
     // MODAL PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE LIST)
@@ -983,7 +1041,9 @@ private fun MoremtaMainApp(
                             }
                         },
                         onUpdateSavedDeviceProfile = { id, newName, newAvatar -> store.updateSavedDeviceProfile(id, newName, newAvatar) },
-                        onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
+                        onDeleteSavedDevice = { id ->
+                            pendingDeleteDevice = appState.savedDevices.firstOrNull { it.deviceId9 == id }
+                        },
                     )
 
                     1 -> ControllerMonochromeScreen(
@@ -997,7 +1057,9 @@ private fun MoremtaMainApp(
                         isDarkTheme = isDarkTheme,
                         onToggleDayNight = onToggleDayNight,
                         onUpdateSavedDeviceProfile = { id, newName, newAvatar -> store.updateSavedDeviceProfile(id, newName, newAvatar) },
-                        onDeleteSavedDevice = { id -> store.deleteSavedDevice(id) },
+                        onDeleteSavedDevice = { id ->
+                            pendingDeleteDevice = appState.savedDevices.firstOrNull { it.deviceId9 == id }
+                        },
                         onConnect = { ip, port, method, targetId, qrFp ->
                             if (method == "relay" && !targetId.isNullOrBlank()) {
                                 remoteClient.connectViaRelay(targetId)

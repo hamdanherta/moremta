@@ -127,7 +127,7 @@ class RelayHostClient(
             override fun onAvailable(network: Network) {
                 if (stopped) return
                 // Jaringan berubah/pulih (Wi-Fi <-> 4G/5G): pastikan soket relay tidak setengah mati (zombie)
-                val stale = System.currentTimeMillis() - lastPongMs > 20_000L
+                val stale = lastPongMs > 0L && (System.currentTimeMillis() - lastPongMs > 25_000L)
                 if (webSocket == null || stale) {
                     Log.i(TAG, "Jaringan pulih/berubah — menyambung ulang Cloudflare Relay...")
                     forceReconnectNow()
@@ -237,20 +237,29 @@ class RelayHostClient(
 
         val url = "${relayBaseUrl.trimEnd('/')}/ws/host?id=$deviceId9"
         val req = Request.Builder().url(url).build()
+        val prevWs = webSocket
+        webSocket = null
+        runCatching { prevWs?.cancel() }
         webSocket = client.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(ws: WebSocket, response: Response) {
+                    if (ws !== webSocket) {
+                        runCatching { ws.close(1000, "Superseded") }
+                        return
+                    }
                     lastPongMs = System.currentTimeMillis()
                     Log.i(TAG, "Terhubung ke Cloudflare Relay sebagai Host ID $deviceId9")
                     startHeartbeat()
                 }
 
                 override fun onMessage(ws: WebSocket, text: String) {
+                    if (ws !== webSocket) return
                     scope.launch { handleRelayText(text) }
                 }
 
                 override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                    if (ws !== webSocket) return
                     val raw = bytes.toByteArray()
                     if (raw.isNotEmpty() && raw[0] == BinaryFrameCodec.TYPE_FILE_CHUNK) {
                         scope.launch { handleIncomingFileChunk(raw) }
@@ -262,18 +271,20 @@ class RelayHostClient(
                 }
 
                 override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                    handleSocketDropped()
+                    handleSocketDropped(ws)
                 }
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                     Log.w(TAG, "Relay socket gagal: ${t.message}")
-                    handleSocketDropped()
+                    handleSocketDropped(ws)
                 }
             },
         )
     }
 
-    private fun handleSocketDropped() {
+    private fun handleSocketDropped(droppedWs: WebSocket) {
+        // Penting: abaikan event close/failure dari soket lama agar tidak menghapus soket baru yang aktif!
+        if (droppedWs !== webSocket) return
         heartbeatJob?.cancel()
         if (peerConnected.getAndSet(false)) {
             callbacks.onClientDisconnected("RELAY_DISCONNECTED")

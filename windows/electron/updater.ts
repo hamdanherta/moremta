@@ -65,7 +65,10 @@ export function checkGitHubRelease(currentVersion: string): Promise<GitHubUpdate
             const assets: Array<{ name: string; browser_download_url: string; size: number }> = Array.isArray(json.assets)
               ? json.assets
               : [];
-            const exeAsset = assets.find((a) => a.name.toLowerCase().endsWith('.exe')) || null;
+            const exeAsset =
+              assets.find((a) => a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ||
+              assets.find((a) => a.name.toLowerCase().endsWith('.exe')) ||
+              null;
             resolve({
               ok: true,
               currentVersion,

@@ -13,7 +13,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '4.7.0';
+const APP_VERSION = '4.7.1';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -223,13 +223,10 @@ function registerIpc() {
       const savedPath = await downloadReleaseAsset(payload.url, dir, payload.fileName, (percent, downloadedBytes, totalBytes) => {
         mainWindow?.webContents.send('moremta:update-download-progress', { percent, downloadedBytes, totalBytes });
       });
-      // Otomatis keluar dari versi lama (termasuk System Tray), timpa EXE lama jika portable, lalu buka versi baru!
+      // Otomatis jalankan installer Moremta-Setup.exe lalu keluar dari versi lama agar terpasang bersih!
       if (savedPath.toLowerCase().endsWith('.exe')) {
-        const currentExe = process.env.PORTABLE_EXECUTABLE_FILE || '';
         const esc = (p: string) => p.replace(/'/g, "''");
-        const script = currentExe && path.resolve(currentExe) !== path.resolve(savedPath)
-          ? `Start-Sleep -Milliseconds 1200; try { Copy-Item -LiteralPath '${esc(savedPath)}' -Destination '${esc(currentExe)}' -Force; Start-Process -FilePath '${esc(currentExe)}' } catch { Start-Process -FilePath '${esc(savedPath)}' }`
-          : `Start-Sleep -Milliseconds 1200; Start-Process -FilePath '${esc(savedPath)}'`;
+        const script = `Start-Sleep -Milliseconds 1000; Start-Process -FilePath '${esc(savedPath)}'`;
         const child = spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', script], {
           detached: true,
           stdio: 'ignore',

@@ -234,6 +234,7 @@ export class WindowsWssHost {
       });
       this.handleControlConnection(rws, 'Cloudflare Relay', true);
       const scheduleReconnect = () => {
+        if (this.relayWs && this.relayWs !== rws) return;
         if (this.relayPingTimer) {
           clearInterval(this.relayPingTimer);
           this.relayPingTimer = null;

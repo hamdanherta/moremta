@@ -525,6 +525,7 @@ export default function App() {
   });
 
   const [targetIdInput, setTargetIdInput] = useState('');
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{ deviceId9: string; name: string } | null>(null);
   const [isResolvingId, setIsResolvingId] = useState(false);
   const [textDraft, setTextDraft] = useState('');
   const [toast, setToast] = useState<string | null>(null);
@@ -1172,7 +1173,6 @@ export default function App() {
   const savedDevices = persisted?.savedDevices ?? [];
   const connectToSavedDevice = (dev: { deviceId9: string; lastIp: string; port: number }) => {
     setTab('remote');
-    setTargetIdInput(formatId9(dev.deviceId9));
     api?.connectById(dev.deviceId9);
   };
   const isCompactPhonePopup = false;
@@ -1483,7 +1483,7 @@ export default function App() {
                         onChange={(e) => {
                           setTargetIdInput(formatId9(e.target.value));
                         }}
-                        placeholder={isEn ? 'Enter 9-digit ID (e.g. 542 991 905)' : 'Masukkan ID 9 digit (contoh: 542 991 905)'}
+                        placeholder={isEn ? 'Enter 9-digit ID (e.g. 123 456 789)' : 'Masukkan ID 9 digit (contoh: 123 456 789)'}
                         className="tabular-nums w-full bg-transparent font-mono text-[14.5px] font-semibold tracking-wider text-[var(--ink-primary)] placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-[var(--ink-muted)] focus:outline-none"
                       />
                     </div>
@@ -1591,10 +1591,12 @@ export default function App() {
                                     <button
                                       type="button"
                                       title={isEn ? 'Delete' : 'Hapus'}
-                                      onClick={async () => {
-                                        const next = await api?.deleteSavedDevice(dev.deviceId9);
-                                        if (next) setPersisted(next);
-                                      }}
+                                      onClick={() =>
+                                        setDeleteConfirmTarget({
+                                          deviceId9: dev.deviceId9,
+                                          name: dev.name,
+                                        })
+                                      }
                                       className="btn-capsule-outline p-1.5 text-[var(--danger)]"
                                     >
                                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2990,6 +2992,54 @@ export default function App() {
         </div>
       )}
 
+      {/* MODAL: KONFIRMASI HAPUS PERANGKAT TERSIMPAN */}
+      {deleteConfirmTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F1D3A]/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+          <div className="modal-enter workspace-panel w-full max-w-sm space-y-4 p-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-500">
+                <Trash2 className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-[16px] font-bold text-[var(--ink-primary)]">
+                  {isEn ? 'Delete Saved Device?' : 'Hapus Perangkat Tersimpan?'}
+                </h2>
+                <p className="text-[12px] text-[var(--ink-muted)]">{deleteConfirmTarget.name}</p>
+              </div>
+            </div>
+            <p className="text-[13px] leading-relaxed text-[var(--ink-secondary)]">
+              {isEn
+                ? `Are you sure you want to remove "${deleteConfirmTarget.name}" from your saved devices? You can add it again later using its 9-digit ID.`
+                : `Apakah Anda yakin ingin menghapus "${deleteConfirmTarget.name}" dari daftar perangkat tersimpan? Anda dapat menambahkannya kembali kapan saja lewat ID 9 digit.`}
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmTarget(null)}
+                className="btn-capsule-outline px-4 py-2 text-[12.5px] font-semibold"
+              >
+                {isEn ? 'Cancel' : 'Batal'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = deleteConfirmTarget;
+                  setDeleteConfirmTarget(null);
+                  const next = await api?.deleteSavedDevice(target.deviceId9);
+                  if (next) {
+                    setPersisted(next);
+                    showToast(isEn ? `"${target.name}" removed.` : `"${target.name}" dihapus dari daftar.`);
+                  }
+                }}
+                className="rounded-full bg-red-600 px-5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-red-700 active:scale-95"
+              >
+                {isEn ? 'Delete' : 'Hapus'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL: PROGRESS & SELESAI TRANSFER FILE LANGSUNG (MULTI-FILE LIST) */}
       {directFileModal && (() => {
         const rows = directFileList.length > 0
@@ -3197,7 +3247,7 @@ export default function App() {
               }}
               className="w-full rounded-full bg-emerald-600 py-2.5 text-[13.5px] font-bold text-white transition-colors hover:bg-emerald-700 active:scale-95"
             >
-              Update Sekarang ({mandatoryUpdate.assetName || 'Moremta.exe'})
+              Update Sekarang ({mandatoryUpdate.assetName || 'Moremta-Setup.exe'})
             </button>
           </div>
         </div>
