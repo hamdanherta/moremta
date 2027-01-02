@@ -169,9 +169,22 @@ export class RelayRoom extends DurableObject<Env> {
         }
         return;
       }
+      let delivered = 0;
       for (const h of hosts) {
         try {
           h.send(message);
+          delivered++;
+        } catch {
+          try {
+            h.close(1011, 'Host send failed');
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (delivered === 0) {
+        try {
+          ws.close(1013, 'Host unreachable');
         } catch {
           // ignore
         }
@@ -190,11 +203,14 @@ export class RelayRoom extends DurableObject<Env> {
         }
       }
     } else if (tags.includes('host')) {
-      for (const ctrl of this.ctx.getWebSockets('controller')) {
-        try {
-          ctrl.close(1012, 'Host offline');
-        } catch {
-          // ignore
+      const remainingHosts = this.ctx.getWebSockets('host').filter((h) => h !== ws);
+      if (remainingHosts.length === 0) {
+        for (const ctrl of this.ctx.getWebSockets('controller')) {
+          try {
+            ctrl.close(1012, 'Host offline');
+          } catch {
+            // ignore
+          }
         }
       }
     }

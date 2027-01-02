@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerMonitor, shell, Tray } from 'electron';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -13,7 +13,7 @@ import { checkGitHubRelease, downloadReleaseAsset } from './updater';
 import { ConnectRequest, MoremtaWssClient } from './wssClient';
 import { DEFAULT_RELAY_URL, WindowsWssHost } from './wssHost';
 
-const APP_VERSION = '4.7.2';
+const APP_VERSION = '4.7.3';
 const START_HIDDEN = process.argv.includes('--hidden');
 
 function applyAutoStartSetting(enabled: boolean) {
@@ -710,6 +710,12 @@ app.whenReady().then(() => {
   setImmediate(() => {
     applyAutoStartSetting(true);
     wssHost.start();
+  });
+  powerMonitor.on('resume', () => {
+    wssHost?.reconnectRelay();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    wssHost?.reconnectRelay();
   });
   // Deteksi otomatis LAN (mDNS/UDP) dinonaktifkan sesuai mode murni ID 9 digit.
 

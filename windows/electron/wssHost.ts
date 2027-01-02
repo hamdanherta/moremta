@@ -195,7 +195,8 @@ export class WindowsWssHost {
     if (this.relayWs) {
       try {
         this.relayWs.removeAllListeners();
-        this.relayWs.close();
+        this.relayWs.on('error', () => {});
+        this.relayWs.terminate();
       } catch {
         // ignore
       }
